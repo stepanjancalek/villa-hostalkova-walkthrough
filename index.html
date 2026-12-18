@@ -1,55 +1,203 @@
-<!doctype html>
-<html lang="cs">
+<!DOCTYPE html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>RD Hošťálková – 3D procházka</title>
-<style>
-html,body{margin:0;height:100%;overflow:hidden;background:#cfdbe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-#c{display:block;width:100%;height:100%;touch-action:none}
-#ui{position:fixed;top:12px;left:12px;background:rgba(20,24,28,.78);color:#eee;padding:12px 14px;border-radius:10px;font-size:13px;width:230px;backdrop-filter:blur(6px)}
-#ui h1{font-size:15px;margin:0 0 8px}
-#ui button{background:#3b4652;color:#fff;border:0;border-radius:6px;padding:6px 9px;margin:2px 2px 2px 0;cursor:pointer;font-size:12px}
-#ui button.on{background:#d08a2e}
-#ui label{display:block;margin:3px 0;cursor:pointer}
-#ui input[type=range]{width:100%}
-#ui .sec{margin-top:9px;border-top:1px solid #556;padding-top:7px}
-#help{font-size:11.5px;color:#bbb;line-height:1.45}
-#hide{position:absolute;top:8px;right:10px;cursor:pointer;color:#aaa}
-#load{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;background:#1d2228;color:#eee;font-size:16px;z-index:10}
-#bar{width:260px;height:6px;background:#444;border-radius:3px;margin-top:12px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:#d08a2e}
-#room{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:rgba(20,24,28,.82);color:#fff;padding:8px 14px;border-radius:8px;font-size:14px;display:none}
-#cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px;border-radius:50%;background:rgba(255,255,255,.8);display:none;pointer-events:none}
-#joy{position:fixed;left:24px;bottom:24px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.18);display:none;touch-action:none}
-#joy i{position:absolute;left:40px;top:40px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.55)}
-#show{position:fixed;top:12px;left:12px;display:none;background:rgba(20,24,28,.78);color:#fff;border:0;border-radius:8px;padding:8px 10px}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Villa Hošťálková — Interactive Walkthrough</title>
+<meta name="description" content="Interactive 3D architectural walkthrough of Villa Hošťálková, Valašsko, Czech Republic.">
+<meta name="theme-color" content="#1b1713">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;1,300;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./styles.css">
 <script type="importmap">
-{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-"three-mesh-bvh":"https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.3/build/index.module.js"}}
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.3/build/index.module.js"
+  }
+}
 </script>
 </head>
-<body>
-<canvas id="c"></canvas>
-<div id="load"><div>Načítám dům… <span id="pct">0 %</span></div><div id="bar"><i></i></div></div>
-<button id="show">☰ Menu</button>
-<div id="ui"><span id="hide">✕</span>
-<h1>RD Hošťálková – 3D</h1>
-<div><button id="mWalk">🚶 Procházka</button><button id="mOrbit" class="on">🛰 Orbit</button></div>
-<div class="sec"><b>Podlaží</b>
-<label><input type="checkbox" data-g="L_roof" checked> Střecha</label>
-<label><input type="checkbox" data-g="L_attic" checked> 2.NP podkroví</label>
-<label><input type="checkbox" data-g="L_ground" checked> 1.NP přízemí</label>
-<label><input type="checkbox" data-g="L_basement" checked> 1.PP suterén</label>
-<label><input type="checkbox" data-g="L_site" checked> Okolí / zahrada</label>
-<div><button data-iso="ground">Jen přízemí</button><button data-iso="attic">Jen podkroví</button><button data-iso="basement">Jen suterén</button><button data-iso="all">Vše</button></div>
+<body data-theme="golden" data-mode="orbit">
+
+<canvas id="scene" aria-label="3D view of Villa Hošťálková"></canvas>
+
+<!-- ───────────── Loading screen ───────────── -->
+<div id="loader" role="status" aria-live="polite">
+  <div class="loader-inner">
+    <p class="loader-kicker">Architectural walkthrough</p>
+    <h1 class="loader-title">Villa Hošťálková</h1>
+    <p class="loader-sub">Valašsko · 49°20′N 17°52′E</p>
+    <div class="loader-bar" aria-hidden="true"><i id="loaderFill"></i></div>
+    <p class="loader-meta"><span id="loaderLabel">Preparing</span><span id="loaderPct">0%</span></p>
+    <p class="loader-error" id="loaderError" hidden></p>
+  </div>
 </div>
-<div class="sec"><b>Řez výškou</b> <span id="cutv">vyp.</span><input id="cut" type="range" min="-3.5" max="9" step="0.05" value="9"></div>
-<div class="sec"><b>Svislý řez</b> <span id="cutxv">vyp.</span><input id="cutx" type="range" min="-1" max="17" step="0.05" value="17"></div>
-<div class="sec"><b>Jas interiéru</b><input id="bri" type="range" min="0.3" max="2.5" step="0.05" value="1.1"></div>
-<div class="sec" id="help"></div>
+
+<!-- ───────────── HUD ───────────── -->
+<div id="hud">
+
+  <!-- Masthead -->
+  <header class="masthead">
+    <button class="masthead-btn" id="mastheadBtn" type="button" aria-label="Villa Hošťálková — reset to Golden Exterior">
+      <span class="masthead-title">VILLA HOŠŤÁLKOVÁ</span>
+      <span class="masthead-sub">VALAŠSKO · 49°20′N 17°52′E</span>
+    </button>
+  </header>
+
+  <!-- Top-right controls -->
+  <nav class="topbar" aria-label="View controls">
+    <div class="pill seg" id="modeSeg" role="group" aria-label="Explore mode">
+      <button type="button" data-mode="orbit" class="on" aria-pressed="true">Orbit</button>
+      <button type="button" data-mode="walk" aria-pressed="false">Walk</button>
+    </div>
+    <div class="pill seg" id="atmSeg" role="group" aria-label="Atmosphere">
+      <button type="button" data-atm="morning" aria-pressed="false">Morning</button>
+      <button type="button" data-atm="golden" class="on" aria-pressed="true">Golden</button>
+      <button type="button" data-atm="twilight" aria-pressed="false">Twilight</button>
+    </div>
+    <div class="pill icons">
+      <button type="button" class="icon-btn" id="btnPlan" data-tip="Floorplan" aria-label="Floorplan — room navigator">
+        <svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z M4 11h8 M12 4v16 M12 15h8"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="btnGallery" data-tip="Cycles Stills" aria-label="Cycles Stills — render gallery">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><circle cx="9" cy="10.2" r="1.6"/><path d="M4 17l5-4.5 3.5 3 3-2.5L20 16"/></svg>
+      </button>
+      <button type="button" class="icon-btn" id="btnHud" data-tip="Hide HUD (H)" aria-label="Hide HUD">
+        <svg viewBox="0 0 24 24"><path d="M3 12s3.5-6.5 9-6.5S21 12 21 12s-3.5 6.5-9 6.5S3 12 3 12z"/><circle cx="12" cy="12" r="2.8"/></svg>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Architectural toggles -->
+  <aside class="toggles pill" aria-label="Architectural toggles">
+    <div class="tg-row">
+      <div class="tg-label">
+        <span class="tg-name">Pool Cover</span>
+        <span class="tg-status" id="coverStatus"><i class="dot"></i><span>Closed</span></span>
+      </div>
+      <button type="button" class="switch" id="swCover" role="switch" aria-checked="false" aria-label="Open pool cover"><i></i></button>
+    </div>
+    <div class="tg-divider"></div>
+    <div class="tg-row stack">
+      <span class="tg-name">Cutaway</span>
+      <div class="seg mini" id="cutSeg" role="group" aria-label="Cutaway">
+        <button type="button" data-cut="full" class="on" aria-pressed="true">Full</button>
+        <button type="button" data-cut="attic" aria-pressed="false">Attic 2NP</button>
+        <button type="button" data-cut="ground" aria-pressed="false">Ground 1NP</button>
+      </div>
+    </div>
+    <div class="tg-divider"></div>
+    <div class="tg-row">
+      <div class="tg-label">
+        <span class="tg-name">Solar FVE</span>
+        <span class="tg-status" id="solarStatus"><i class="dot"></i><span>Off</span></span>
+      </div>
+      <button type="button" class="switch" id="swSolar" role="switch" aria-checked="false" aria-label="Highlight solar panels"><i></i></button>
+    </div>
+  </aside>
+
+  <!-- Solar spec card (anchored to the panels in 3D) -->
+  <div id="solarCard" class="solar-card" hidden>
+    <span class="solar-eyebrow">Photovoltaic array</span>
+    <strong class="solar-kwp">9.9 <small>kWp</small></strong>
+    <ul>
+      <li>15× Bifacial Panels</li>
+      <li>35° South Slope</li>
+      <li>NZÚ Subsidy Ready</li>
+    </ul>
+    <span class="solar-spec-line">9.9 kWp · 15× Bifacial Panels · 35° South Slope · NZÚ Subsidy Ready</span>
+  </div>
+
+  <!-- Location caption -->
+  <div id="caption" class="caption" aria-live="polite">
+    <span class="caption-num" id="capNum">01</span>
+    <span class="caption-title" id="capTitle">Golden Exterior</span>
+  </div>
+
+  <!-- Cinematic presets -->
+  <nav class="presetbar pill" id="presetbar" aria-label="Camera presets">
+    <div class="presets" id="presets"></div>
+    <span class="presetbar-sep"></span>
+    <button type="button" class="tour-btn" id="btnTour" aria-pressed="false" aria-label="Start auto-tour">
+      <svg class="ic-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>
+      <svg class="ic-pause" viewBox="0 0 24 24"><path d="M7 5.5h3.4v13H7z M13.6 5.5H17v13h-3.4z"/></svg>
+      <span class="tour-label">Auto-Tour</span>
+    </button>
+  </nav>
+
+  <!-- Walk mode helpers -->
+  <div id="walkHint" class="walk-hint pill" hidden>
+    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>↑</kbd><kbd>↓</kbd> move</span>
+    <span><kbd>←</kbd><kbd>→</kbd> or drag to look</span>
+    <span><kbd>Shift</kbd> run</span>
+  </div>
+  <div id="crosshair" class="crosshair" hidden></div>
+  <div id="dpad" class="dpad" hidden aria-label="Movement pad">
+    <button type="button" data-d="fwd" aria-label="Forward"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+    <button type="button" data-d="left" aria-label="Turn left"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+    <button type="button" data-d="right" aria-label="Turn right"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+    <button type="button" data-d="back" aria-label="Backward"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+  </div>
 </div>
-<div id="room"></div><div id="cross"></div><div id="joy"><i></i></div>
-<script type="module" src="main.js"></script>
-</body></html>
+
+<!-- Show-HUD ghost button (visible only when HUD hidden) -->
+<button type="button" id="hudGhost" class="hud-ghost" aria-label="Show HUD">
+  <span>H</span> Show interface
+</button>
+
+<!-- ───────────── Floorplan / Room navigator ───────────── -->
+<div id="planOverlay" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="planTitle">
+  <div class="plan-panel pill">
+    <header class="panel-head">
+      <div>
+        <p class="eyebrow">Room navigator</p>
+        <h2 id="planTitle">Floorplan</h2>
+      </div>
+      <div class="seg mini" id="levelSeg" role="group" aria-label="Level">
+        <button type="button" data-level="1" class="on" aria-pressed="true">Ground · 1NP</button>
+        <button type="button" data-level="2" aria-pressed="false">Attic · 2NP</button>
+      </div>
+      <button type="button" class="close-btn" data-close="plan" aria-label="Close floorplan">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="plan-body">
+      <svg id="planSvg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Floorplan schematic"></svg>
+      <ul class="room-list" id="roomList"></ul>
+    </div>
+    <p class="plan-foot">Select a room to fly the camera there. Schematic, not to construction scale.</p>
+  </div>
+</div>
+
+<!-- ───────────── Gallery / lightbox drawer ───────────── -->
+<div id="galleryOverlay" class="overlay gallery" hidden role="dialog" aria-modal="true" aria-label="Cycles stills gallery">
+  <div class="gallery-stage">
+    <header class="gallery-head">
+      <div>
+        <p class="eyebrow">Cycles Stills · 1080p photoreal</p>
+        <h2 id="galTitle">Golden Exterior</h2>
+      </div>
+      <span class="gal-count" id="galCount">01 / 06</span>
+      <button type="button" class="close-btn" data-close="gallery" aria-label="Close gallery">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="gallery-frame">
+      <button type="button" class="gal-nav prev" id="galPrev" aria-label="Previous still"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <figure>
+        <img id="galImg" alt="" decoding="async">
+        <figcaption id="galCaption"></figcaption>
+      </figure>
+      <button type="button" class="gal-nav next" id="galNext" aria-label="Next still"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+    <div class="gallery-thumbs" id="galThumbs"></div>
+  </div>
+</div>
+
+<noscript><p style="position:fixed;inset:0;display:grid;place-items:center;background:#1b1713;color:#eee;font-family:sans-serif">This walkthrough requires JavaScript and WebGL.</p></noscript>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
