@@ -737,6 +737,30 @@ function toggleDevice(id) {
   if (!d) return;
   d.on = !d.on;
   applyLighting();
+  if (id === 'tv' && bridgeState.connected && bridgeState.tv?.connected) {
+    sendBridgeCommand('/api/tv/power', { on: d.on }).then((res) => {
+      if (res && res.ok) {
+        showToast(`LG TV (10.0.0.63): ${res.message || (d.on ? 'Cast Active' : 'Standby')}`);
+        pollBridge();
+      } else {
+        showToast(`LG TV: ${res?.error || (d.on ? 'On' : 'Off')}`);
+      }
+    });
+    return;
+  }
+  if (id === 'roborock' && bridgeState.connected) {
+    if (bridgeState.roborock?.authenticated) {
+      const ep = d.on ? '/api/roborock/start' : '/api/roborock/dock';
+      sendBridgeCommand(ep, {}).then((res) => {
+        showToast(res?.ok ? `Roborock: ${res.message || (d.on ? 'Cleaning' : 'Docking')}` : `Roborock: ${res?.error || 'Error'}`);
+        pollBridge();
+      });
+      return;
+    } else if (bridgeState.roborock?.discovered) {
+      showToast(`Roborock a294 found (${bridgeState.roborock.ip}) · Needs 6-digit email login (3D preview active)`);
+      return;
+    }
+  }
   showToast(`${d.name}: ${id === 'garageDoor' ? (d.on ? 'Opening' : 'Closing') : (d.on ? 'On' : 'Off')}`);
 }
 
@@ -898,3 +922,168 @@ window.__villa = {
 
 requestRender();
 
+
+// ============================================================
+// 11. SMART_BRIDGE_INTEGRATION (Live Local Wi-Fi TV & Roborock)
+// ============================================================
+const BRIDGE_URL = (() => {
+  const qs = new URLSearchParams(window.location.search).get('bridge');
+  if (qs) return qs.replace(/\/+$/, '');
+  if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+    if (window.location.port === '8765') return window.location.origin;
+  }
+  return 'http://127.0.0.1:8765';
+})();
+
+const bridgeState = {
+  connected: false,
+  tv: null,
+  roborock: null,
+};
+
+async function sendBridgeCommand(path, body = {}) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    const r = await fetch(BRIDGE_URL + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    return await r.json();
+  } catch (e) {
+    return { ok: false, error: e.message || 'Bridge unreachable' };
+  }
+}
+
+function renderBridgeUI() {
+  const pill = document.getElementById('bridge-pill');
+  const label = document.getElementById('bridge-label');
+  const popSub = document.querySelector('.pop-sub');
+  const liveSec = document.getElementById('live-section');
+  const liveCards = document.getElementById('live-cards');
+  if (!pill || !label) return;
+
+  if (!bridgeState.connected) {
+    pill.classList.remove('live');
+    label.textContent = 'Demo';
+    if (popSub) popSub.textContent = 'Click rooms in 3D or toggle below · Demo Mode';
+    if (liveSec) liveSec.classList.add('hidden');
+    return;
+  }
+
+  pill.classList.add('live');
+  const parts = [];
+  if (bridgeState.tv?.connected) parts.push('LG TV');
+  if (bridgeState.roborock?.authenticated) parts.push('Roborock');
+  else if (bridgeState.roborock?.discovered) parts.push('Roborock (LAN)');
+  label.textContent = parts.length ? `Live · ${parts.join(' & ')}` : 'Live Bridge';
+  if (popSub) popSub.textContent = `Connected to local Wi-Fi bridge (${BRIDGE_URL.replace(/^https?:\/\//, '')})`;
+
+  if (!liveSec || !liveCards) return;
+  liveSec.classList.remove('hidden');
+  liveCards.innerHTML = '';
+
+  // TV Live Card
+  const tv = bridgeState.tv;
+  if (tv) {
+    const volPct = typeof tv.volume === 'number' ? Math.round(tv.volume * 100) : null;
+    const card = document.createElement('div');
+    card.className = 'live-card' + (tv.connected ? ' connected' : '');
+    const meta = tv.connected
+      ? `${tv.ip} · ${tv.model || 'Google Cast'} · ${tv.app || 'Idle'} · ${tv.standby ? 'Standby' : 'Active'}${volPct !== null ? ` · Vol ${volPct}%${tv.muted ? ' (Muted)' : ''}` : ''}`
+      : `${tv.ip || '10.0.0.63'} · Offline`;
+    card.innerHTML = `
+      <div class="live-card-head">
+        <span class="live-card-title">${tv.name || 'LG TV'}</span>
+        <span class="live-card-badge ${tv.connected ? 'ok' : 'warn'}">${tv.connected ? 'Connected' : 'Offline'}</span>
+      </div>
+      <div class="live-card-meta">${meta}</div>
+      <div class="live-btn-row">
+        <button class="live-btn" data-act="tv-mute">${tv.muted ? 'Unmute' : 'Mute'}</button>
+        <button class="live-btn" data-act="tv-voldown">Vol −</button>
+        <button class="live-btn" data-act="tv-volup">Vol +</button>
+        <button class="live-btn" data-act="tv-wake">Cast Wake</button>
+        <button class="live-btn" data-act="tv-stop">Stop</button>
+      </div>
+    `;
+    card.querySelectorAll('.live-btn').forEach(b => {
+      b.disabled = !tv.connected;
+      b.addEventListener('click', async () => {
+        const act = b.dataset.act;
+        let res;
+        if (act === 'tv-mute') res = await sendBridgeCommand('/api/tv/mute', { muted: !tv.muted });
+        else if (act === 'tv-voldown') res = await sendBridgeCommand('/api/tv/volume', { delta: -0.1 });
+        else if (act === 'tv-volup') res = await sendBridgeCommand('/api/tv/volume', { delta: 0.1 });
+        else if (act === 'tv-wake') { devMap.tv.on = true; applyLighting(); res = await sendBridgeCommand('/api/tv/power', { on: true }); }
+        else if (act === 'tv-stop') { devMap.tv.on = false; applyLighting(); res = await sendBridgeCommand('/api/tv/power', { on: false }); }
+        showToast(res?.ok ? `LG TV: ${res.message || 'Done'}` : `LG TV: ${res?.error || 'Failed'}`);
+        pollBridge();
+      });
+    });
+    liveCards.appendChild(card);
+  }
+
+  // Roborock Live Card
+  const rr = bridgeState.roborock;
+  if (rr) {
+    const card = document.createElement('div');
+    card.className = 'live-card' + (rr.authenticated ? ' connected' : '');
+    const badgeCls = rr.authenticated ? 'ok' : 'warn';
+    const badgeTxt = rr.authenticated ? 'Connected' : (rr.discovered ? 'Needs Login' : 'Not Found');
+    const meta = rr.authenticated
+      ? `${rr.ip} · ${rr.model || 'Roborock a294'} · ${rr.state || 'Docked'}${rr.battery != null ? ` · ${rr.battery}%` : ''}`
+      : `${rr.ip || '10.0.0.104'} (${rr.hostname || 'roborock-vacuum-a294.home'}) · Protocol ${rr.protocol || 'L01'} TCP 58867 · Needs Roborock 6-digit email code`;
+    card.innerHTML = `
+      <div class="live-card-head">
+        <span class="live-card-title">Roborock Vacuum (a294)</span>
+        <span class="live-card-badge ${badgeCls}">${badgeTxt}</span>
+      </div>
+      <div class="live-card-meta">${meta}</div>
+      <div class="live-btn-row">
+        <button class="live-btn" data-act="rr-locate">Locate</button>
+        <button class="live-btn" data-act="rr-start">Start</button>
+        <button class="live-btn" data-act="rr-pause">Pause</button>
+        <button class="live-btn" data-act="rr-dock">Dock</button>
+      </div>
+    `;
+    card.querySelectorAll('.live-btn').forEach(b => {
+      b.disabled = !rr.authenticated;
+      b.addEventListener('click', async () => {
+        const ep = '/api/roborock/' + b.dataset.act.replace('rr-', '');
+        const res = await sendBridgeCommand(ep, {});
+        showToast(res?.ok ? `Roborock: ${res.message || 'Sent'}` : `Roborock: ${res?.error || 'Failed'}`);
+        pollBridge();
+      });
+    });
+    liveCards.appendChild(card);
+  }
+}
+
+async function pollBridge() {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 1800);
+    const r = await fetch(BRIDGE_URL + '/api/status', { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    bridgeState.connected = true;
+    bridgeState.tv = data.tv || null;
+    bridgeState.roborock = data.roborock || null;
+    if (data.tv?.name) devMap.tv.name = data.tv.name;
+    if (data.roborock?.discovered) devMap.roborock.name = 'Roborock a294';
+    renderBridgeUI();
+  } catch {
+    if (bridgeState.connected) {
+      bridgeState.connected = false;
+      renderBridgeUI();
+    }
+  }
+}
+
+document.getElementById('bridge-pill')?.addEventListener('click', togglePop);
+pollBridge();
+setInterval(pollBridge, 10000);

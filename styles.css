@@ -222,3 +222,54 @@ html, body {
   .seg-btn { padding: 5px 9px; font-size: 11.5px; }
   .devices-popover { right: 10px; left: 10px; width: auto; }
 }
+
+/* Live Smart Bridge Pill & Controls */
+.bridge-pill {
+  padding: 8px 13px; cursor: pointer;
+  color: rgba(245, 242, 235, 0.72);
+  transition: all 0.2s ease;
+}
+.bridge-pill:hover { background: rgba(30, 34, 32, 0.76); color: #fff; }
+.bridge-pill.live {
+  border-color: rgba(74, 222, 128, 0.42);
+  background: rgba(16, 36, 24, 0.62);
+  color: #dcfce7;
+}
+.bridge-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+}
+.bridge-pill.live .bridge-dot {
+  background: #4ade80;
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.95);
+}
+.live-section { margin-bottom: 12px; }
+.live-section.hidden { display: none; }
+.live-cards { display: flex; flex-direction: column; gap: 8px; }
+.live-card {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 12px;
+  padding: 10px 11px;
+}
+.live-card.connected { border-color: rgba(74, 222, 128, 0.32); background: rgba(74, 222, 128, 0.06); }
+.live-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+.live-card-title { font-size: 12.5px; font-weight: 600; color: #fff; }
+.live-card-badge {
+  font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1); color: rgba(255, 255, 255, 0.75);
+}
+.live-card-badge.ok { background: rgba(74, 222, 128, 0.2); color: #86efac; }
+.live-card-badge.warn { background: rgba(251, 191, 36, 0.2); color: #fde68a; }
+.live-card-meta { font-size: 11px; color: rgba(255, 255, 255, 0.62); margin-bottom: 8px; line-height: 1.35; }
+.live-btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.live-btn {
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.9);
+  border-radius: 8px; padding: 5px 9px;
+  font-size: 11px; font-weight: 500; cursor: pointer;
+  transition: all 0.15s ease;
+}
+.live-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.live-btn:disabled { opacity: 0.45; cursor: not-allowed; }

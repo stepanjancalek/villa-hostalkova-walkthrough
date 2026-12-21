@@ -34,6 +34,10 @@
       <span class="pill-sep">·</span>
       <span id="active-count" class="active-count">11 of 14 on</span>
     </button>
+    <button id="bridge-pill" class="glass-pill bridge-pill" title="Local Smart Home Bridge (127.0.0.1:8765)">
+      <span id="bridge-dot" class="bridge-dot"></span>
+      <span id="bridge-label">Demo</span>
+    </button>
     <div id="solar-pill" class="glass-pill telemetry-pill" title="FVE Solar & Home Power (Demo)">
       <span class="telemetry-icon">☀</span>
       <span id="solar-kw">4.8 kW</span>
@@ -67,6 +71,10 @@
         <div class="pop-sub">Click rooms in 3D or toggle below · Demo Mode</div>
       </div>
       <button id="pop-close" class="pop-close" aria-label="Close">✕</button>
+    </div>
+    <div id="live-section" class="live-section hidden">
+      <div class="pop-section-label">Live Wi-Fi Bridge</div>
+      <div id="live-cards" class="live-cards"></div>
     </div>
     <div class="pop-section-label">Room Lighting</div>
     <div id="lights-grid" class="device-grid"></div>
