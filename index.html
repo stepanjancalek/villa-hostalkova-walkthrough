@@ -1,106 +1,138 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Villa Hošťálková · 3D Smart Home</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Villa Hošťálková — 3D Smart Home</title>
   <link rel="stylesheet" href="./styles.css" />
   <script type="importmap">
     {
       "imports": {
-        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
       }
     }
   </script>
 </head>
 <body>
-  <canvas id="scene-canvas" aria-label="Interactive 3D model of Villa Hošťálková"></canvas>
+  <canvas id="scene-canvas"></canvas>
 
-  <!-- Loading Veil -->
+  <!-- Loading Overlay -->
   <div id="loader" class="loader">
-    <div class="loader-card glass">
+    <div class="loader-card">
       <div class="loader-spinner"></div>
       <div class="loader-title">Villa Hošťálková</div>
-      <div id="loader-sub" class="loader-sub">Loading LiDAR v4 model…</div>
+      <div id="loader-sub" class="loader-sub">Loading 3D Smart Home…</div>
     </div>
   </div>
 
-  <!-- Top-Left Brand Pill -->
-  <header class="hud-top-left">
-    <button id="btn-reset" class="glass brand-pill" type="button" title="Reset overview camera">
+  <!-- Top-Left Status Pill (Andon-style) -->
+  <div class="top-left">
+    <button id="status-pill" class="glass-pill brand-pill" title="Open smart-home devices">
       <span class="brand-dot"></span>
       <span class="brand-name">Villa Hošťálková</span>
-      <span class="brand-ver">v4</span>
+      <span class="pill-sep">·</span>
+      <span id="active-count" class="active-count">11 of 14 on</span>
     </button>
-    <div id="preview-badge" class="glass preview-badge hidden">
-      Preview Telemetry · Demo
+    <div id="solar-pill" class="glass-pill telemetry-pill" title="FVE Solar & Home Power (Demo)">
+      <span class="telemetry-icon">☀</span>
+      <span id="solar-kw">4.8 kW</span>
+      <span class="pill-sep">·</span>
+      <span id="bat-soc">86%</span>
     </div>
-  </header>
+  </div>
 
-  <!-- Top-Right Lighting Mood Bar (click only) -->
-  <nav class="hud-top-right glass mood-bar" aria-label="Lighting moods">
-    <button type="button" class="pill" data-mood="morning">Morning</button>
-    <button type="button" class="pill active" data-mood="afternoon">Afternoon</button>
-    <button type="button" class="pill" data-mood="sunset">Sunset</button>
-    <button type="button" class="pill" data-mood="evening">Evening</button>
-    <button type="button" class="pill" data-mood="night">Night</button>
-  </nav>
+  <!-- Top-Right Floor Cutaway & Tools Pill -->
+  <div class="top-right">
+    <div class="glass-pill seg-group" id="floor-bar" role="group" aria-label="Floor Cutaway">
+      <button class="seg-btn" data-floor="exterior">Exterior</button>
+      <button class="seg-btn" data-floor="2np">2NP</button>
+      <button class="seg-btn active" data-floor="1np">1NP</button>
+      <button class="seg-btn" data-floor="1pp">1PP</button>
+    </div>
+    <button id="btn-devices" class="glass-pill icon-pill" title="Smart-Home Controls">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+      <span>Controls</span>
+    </button>
+    <button id="btn-gallery" class="glass-pill icon-pill" title="Photorealistic Renders">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+    </button>
+  </div>
 
-  <!-- Inline Floating Zone Card (appears on zone click) -->
-  <section id="zone-card" class="zone-card glass hidden" aria-live="polite">
-    <div class="zone-head">
+  <!-- Floating Compact Devices Popover (hidden until clicked) -->
+  <div id="devices-popover" class="devices-popover hidden">
+    <div class="pop-head">
       <div>
-        <div id="zone-title" class="zone-title"></div>
-        <div id="zone-meta" class="zone-meta"></div>
+        <div class="pop-title">Smart Home Controls</div>
+        <div class="pop-sub">Click rooms in 3D or toggle below · Demo Mode</div>
       </div>
-      <button id="zone-close" class="icon-btn" type="button" aria-label="Close zone card">✕</button>
+      <button id="pop-close" class="pop-close" aria-label="Close">✕</button>
     </div>
-    <div id="zone-metrics" class="zone-metrics"></div>
-    <div id="zone-controls" class="zone-controls"></div>
-    <div class="zone-foot">Preview values · Ready for Home Assistant / Shelly</div>
-  </section>
+    <div class="pop-section-label">Room Lighting</div>
+    <div id="lights-grid" class="device-grid"></div>
+    <div class="pop-section-label">Connected Devices</div>
+    <div id="devices-grid" class="device-grid"></div>
+    <div class="pop-section-label">Quick Views</div>
+    <div class="cam-row">
+      <button class="cam-chip" data-cam="cutaway1np">1NP Dollhouse</button>
+      <button class="cam-chip" data-cam="exterior">SW Exterior</button>
+      <button class="cam-chip" data-cam="entrance">North Entrance</button>
+      <button class="cam-chip" data-cam="cutaway2np">2NP Master</button>
+      <button class="cam-chip" data-cam="pool">Symfonie Pool</button>
+      <button class="cam-chip" data-cam="greenroof">Green Roof Spa</button>
+    </div>
+  </div>
 
-  <!-- Bottom-Center Cutaway & Zone Dock -->
-  <footer class="hud-bottom">
-    <div class="dock glass">
-      <div class="dock-row" role="group" aria-label="Cutaway floor selector">
-        <button type="button" class="pill active" data-floor="exterior">Exterior</button>
-        <button type="button" class="pill" data-floor="2np">2NP Master</button>
-        <button type="button" class="pill" data-floor="1np">1NP Living</button>
-        <button type="button" class="pill" data-floor="1pp">1PP Garage</button>
+  <!-- Bottom Floating Glass Dock (Andon-style) -->
+  <div class="bottom-dock">
+    <div class="glass-pill dock-bar">
+      <div class="mood-group" id="mood-bar">
+        <button class="mood-btn" data-mood="reading">
+          <span class="mood-dot" style="background:#f5c57a"></span>Reading
+        </button>
+        <button class="mood-btn" data-mood="work">
+          <span class="mood-dot" style="background:#eef4ff"></span>Work
+        </button>
+        <button class="mood-btn" data-mood="movie">
+          <span class="mood-dot" style="background:#6c8eff"></span>Movie
+        </button>
+        <button class="mood-btn active" data-mood="evening">
+          <span class="mood-dot" style="background:#ff9f43"></span>Evening
+        </button>
+        <button class="mood-btn" data-mood="morning">
+          <span class="mood-dot" style="background:#ffd89b"></span>Morning
+        </button>
       </div>
       <div class="dock-divider"></div>
-      <div class="dock-row" role="group" aria-label="Room and zone shortcuts">
-        <button type="button" class="pill zone-pill" data-zone="living">Living</button>
-        <button type="button" class="pill zone-pill" data-zone="master">Master Suite</button>
-        <button type="button" class="pill zone-pill" data-zone="greenroof">Green Roof Spa</button>
-        <button type="button" class="pill zone-pill" data-zone="pool">Symfonie Pool</button>
-        <button type="button" class="pill zone-pill" data-zone="solar">FVE Solar</button>
-        <button type="button" class="pill" id="btn-gallery">Gallery</button>
+      <div class="quick-actions">
+        <button id="qa-garage" class="qa-btn" title="Toggle CAME Garage Door">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z"/><path d="M7 21v-8h10v8M7 16h10"/></svg>
+        </button>
+        <button id="qa-roborock" class="qa-btn" title="Toggle Roborock Vacuum">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="10" r="2.2"/><path d="M9 15.5h6" stroke-linecap="round"/></svg>
+        </button>
+        <button id="qa-tv" class="qa-btn" title="Toggle LG Living Room TV">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 20h8M12 17v3"/></svg>
+        </button>
+        <button id="qa-alllights" class="qa-btn active" title="Toggle All Room Lights">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2Z"/></svg>
+        </button>
       </div>
     </div>
-  </footer>
+  </div>
 
-  <!-- Cycles Hero Gallery Modal -->
-  <div id="gallery-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Cycles Hero Renders">
+  <!-- Toast Feedback -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Photorealistic Renders Gallery Modal -->
+  <div id="gallery-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" id="gallery-backdrop"></div>
-    <div class="modal-panel glass">
+    <div class="modal-card">
       <div class="modal-head">
-        <div>
-          <div class="modal-title">Cycles Hero Renders · v4 Luxury</div>
-          <div class="modal-sub">Rendered from LiDAR v4 with Metal GPU + OIDN</div>
-        </div>
-        <button id="gallery-close" class="icon-btn" type="button" aria-label="Close gallery">✕</button>
+        <span>Photorealistic Cycles Renders — Villa Hošťálková</span>
+        <button id="gallery-close" class="pop-close">✕</button>
       </div>
-      <div class="gallery-stage">
-        <img id="gallery-main" src="./gallery/v4_lux_06_evening_glow.png" alt="Villa Hošťálková render" />
-        <div id="gallery-caption" class="gallery-caption"></div>
-      </div>
-      <div id="gallery-thumbs" class="gallery-thumbs"></div>
+      <div class="gallery-grid" id="gallery-grid"></div>
     </div>
   </div>
 
