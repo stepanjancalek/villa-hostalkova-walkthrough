@@ -1168,7 +1168,7 @@ function renderBridgeUI() {
         pollBridge();
       });
     };
-    bindRr('[data-act="rr-showtime"]', '/api/roborock/showtime', 'Spouštím Showtime: TV pozdrav + tanec Roborocku!', 25000);
+    bindRr('[data-act="rr-showtime"]', '/api/roborock/showtime', 'Spouštím ukázku…', 25000);
     bindRr('[data-act="rr-dance"]', '/api/roborock/dance', 'Roborock tančí na místě!', 20000);
     bindRr('[data-act="rr-locate"]', '/api/roborock/locate', 'Volám Roborock…');
     bindRr('[data-act="rr-start"]', '/api/roborock/start', 'Spouštím úklid…');
