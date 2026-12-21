@@ -1,0 +1,187 @@
+{
+  "schemaVersion": "1.0.0",
+  "property": "Villa Hošťálková",
+  "modelVersion": "v4-lidar-luxury",
+  "mode": "preview",
+  "live": false,
+  "notice": "Preview / demo telemetry values — ready to bind to Home Assistant, Shelly, FVE inverter, heat pump, and pool controller APIs.",
+  "bridge": {
+    "protocol": "home-assistant-ws",
+    "endpoint": null,
+    "pollIntervalSec": 10
+  },
+  "zones": {
+    "living": {
+      "id": "living",
+      "label": "Living & Dining",
+      "floor": "1NP",
+      "areaM2": 56.2,
+      "controls": [
+        {
+          "id": "living_lights",
+          "label": "Warm Cove & Pendants",
+          "entity": "light.1np_living_main",
+          "type": "toggle",
+          "defaultOn": true,
+          "lightKey": "living"
+        },
+        {
+          "id": "fireplace",
+          "label": "Hearth Glow",
+          "entity": "switch.1np_fireplace_ambient",
+          "type": "toggle",
+          "defaultOn": true,
+          "lightKey": "fireplace"
+        }
+      ],
+      "metrics": [
+        {
+          "label": "Temp",
+          "value": "21.8 °C",
+          "entity": "sensor.1np_living_temp"
+        },
+        {
+          "label": "Humidity",
+          "value": "46 %",
+          "entity": "sensor.1np_living_humidity"
+        },
+        {
+          "label": "Blinds",
+          "value": "Open",
+          "entity": "cover.1np_south_slider"
+        }
+      ]
+    },
+    "master": {
+      "id": "master",
+      "label": "Master Suite",
+      "floor": "2NP",
+      "areaM2": 37.5,
+      "controls": [
+        {
+          "id": "master_lights",
+          "label": "Bedside Globes & Cove",
+          "entity": "light.2np_master_suite",
+          "type": "toggle",
+          "defaultOn": true,
+          "lightKey": "master"
+        }
+      ],
+      "metrics": [
+        {
+          "label": "Temp",
+          "value": "20.4 °C",
+          "entity": "sensor.2np_master_temp"
+        },
+        {
+          "label": "Window",
+          "value": "3-Pane West",
+          "entity": "binary_sensor.2np_master_window"
+        },
+        {
+          "label": "CO₂",
+          "value": "490 ppm",
+          "entity": "sensor.2np_master_co2"
+        }
+      ]
+    },
+    "greenroof": {
+      "id": "greenroof",
+      "label": "Green Roof & Spa",
+      "floor": "1NP",
+      "areaM2": 92,
+      "controls": [
+        {
+          "id": "pergola_lights",
+          "label": "Pergola Lounge",
+          "entity": "light.greenroof_pergola",
+          "type": "toggle",
+          "defaultOn": true,
+          "lightKey": "pergola"
+        },
+        {
+          "id": "jacuzzi_led",
+          "label": "Jacuzzi Underwater LED",
+          "entity": "light.greenroof_jacuzzi",
+          "type": "toggle",
+          "defaultOn": true,
+          "lightKey": "jacuzzi"
+        }
+      ],
+      "metrics": [
+        {
+          "label": "Jacuzzi",
+          "value": "38.0 °C",
+          "entity": "sensor.jacuzzi_water_temp"
+        },
+        {
+          "label": "Mode",
+          "value": "Eco Ready",
+          "entity": "select.jacuzzi_mode"
+        },
+        {
+          "label": "Sedum",
+          "value": "Moist",
+          "entity": "sensor.greenroof_moisture"
+        }
+      ]
+    },
+    "pool": {
+      "id": "pool",
+      "label": "Diamant Symfonie Pool",
+      "floor": "Exterior",
+      "areaM2": 26.3,
+      "controls": [
+        {
+          "id": "pool_led",
+          "label": "Underwater Cyan LEDs",
+          "entity": "light.pool_symfonie_led",
+          "type": "toggle",
+          "defaultOn": true,
+          "lightKey": "pool"
+        }
+      ],
+      "metrics": [
+        {
+          "label": "Water",
+          "value": "27.5 °C",
+          "entity": "sensor.pool_water_temp"
+        },
+        {
+          "label": "Enclosure",
+          "value": "Retracted",
+          "entity": "sensor.pool_symfonie_cover"
+        },
+        {
+          "label": "pH / Salt",
+          "value": "7.2 pH",
+          "entity": "sensor.pool_ph"
+        }
+      ]
+    },
+    "solar": {
+      "id": "solar",
+      "label": "FVE Solar Array",
+      "floor": "Roof",
+      "areaM2": 28,
+      "controls": [],
+      "metrics": [
+        {
+          "label": "PV Output",
+          "value": "5.4 kW",
+          "entity": "sensor.fve_pv_power"
+        },
+        {
+          "label": "Battery",
+          "value": "88 %",
+          "entity": "sensor.fve_battery_soc"
+        },
+        {
+          "label": "Grid",
+          "value": "+3.1 kW Export",
+          "entity": "sensor.fve_grid_power"
+        }
+      ]
+    }
+  }
+}
