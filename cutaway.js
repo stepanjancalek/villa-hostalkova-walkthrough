@@ -10,7 +10,7 @@ const NORMALS = {
   E: new THREE.Vector3(-1, 0, 0),
   W: new THREE.Vector3(1, 0, 0),
 };
-const FLOOR_Y = { '1pp': -2.7, '1np': 0.0, '2np': 3.05 };
+const FLOOR_Y = { '1pp': -2.7, '1np': 0.0, '2np': 3.1 };
 const STUB = 0.38;
 const PARTITION = 1.1; // interior partitions drop to counter height so furnished rooms stay readable
 const FULL = 4.5;
@@ -26,7 +26,7 @@ function classify(name) {
     const k = m[1];
     if (k === 'Dining_S' || k === 'S') return ['1np', 'S'];
     if (k === 'E') return ['1np', 'E'];
-    if (k === 'W' || k === 'TerraceW') return ['1np', 'W'];
+    if (k === 'W' || k === 'TerraceW' || k === 'Cross' || k === 'Step') return ['1np', 'W'];   // Cross/Step are jogs of the west wall
     if (k.startsWith('N_')) return ['1np', 'N'];
     return null;
   }
@@ -34,10 +34,13 @@ function classify(name) {
     const k = m[1];
     if (k === 'Dormer' || k === 'S') return ['2np', 'S'];
     if (k === 'E') return ['2np', 'E'];
-    if (k === 'W') return ['2np', 'W'];
+    if (k === 'W' || k === 'Cross' || k === 'Step') return ['2np', 'W'];
     if (k.startsWith('N_')) return ['2np', 'N'];
     return null;
   }
+  // lintels / headers / cove strips live at ceiling height: they follow the interior partitions so no beam is left floating over a doorway
+  if ((m = name.match(/^(1NP|1PP|2NP)_.*(?:Lintel|Header|Cove)/i))) return [m[1].toLowerCase(), 'P'];
+  if (/^1PP_Entrance_Door/.test(name)) return ['1pp', 'N'];   // door leaf / frame / sidelight sit IN the north wall -> they drop with it (no floating frame head)
   if ((m = name.match(/^(1NP_P1NP|1PP_P1PP|2NP_P2NP)_/))) return [m[1].slice(0, 3).toLowerCase(), 'P']; // tall interior partitions -> low screens
   return null;
 }
@@ -72,14 +75,33 @@ export function createCutaway(villaRoot) {
     return c;
   }
 
+  // Safety net for the 1PP tech-room doorway: any otherwise-unclassified bar / lintel / header that hangs well above the 1PP floor and is
+  // not a structural slab / canopy / stair would be left floating once the walls below it are lowered. It follows the interior partitions instead.
+  const FLOATING_SKIP = /Slab|Plinth|Canopy|Stair|Tanks|Garage_Interior|Terrain|TERRAIN/;
+  const wbox = new THREE.Box3();
+  villaRoot.updateMatrixWorld(true);
   villaRoot.traverse((o) => {
     if (!o.isMesh) return;
-    const cls = classify(o.name);
+    let cls = classify(o.name);
+    if (!cls && /^1PP_/.test(o.name) && !FLOATING_SKIP.test(o.name)) {
+      wbox.setFromObject(o);
+      if (wbox.min.y > FLOOR_Y['1pp'] + 0.9 && wbox.max.y - wbox.min.y < 0.8) cls = ['1pp', 'P'];
+    }
     if (!cls) return;
     const g = groupFor(cls[0], cls[1]);
     o.material = Array.isArray(o.material) ? o.material.map((m) => cloneFor(m, g)) : cloneFor(o.material, g);
     o.userData.cutGroup = g;
   });
+
+  // Clip externally-built meshes (e.g. the articulated garage door) with the same plane as a wall group.
+  function adopt(root, floor, dir) {
+    const g = groupFor(floor, dir);
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = Array.isArray(o.material) ? o.material.map((m) => cloneFor(m, g)) : cloneFor(o.material, g);
+      o.userData.cutGroup = g;
+    });
+  }
 
   let mode = 'exterior';
   let lastAz = 1e9;
@@ -102,7 +124,7 @@ export function createCutaway(villaRoot) {
   }
 
   return {
-    groups,
+    groups, adopt,
     setMode(m) { mode = m; lastAz = 1e9; },
     // returns true while any plane is still gliding (caller keeps rendering)
     update(camera, controls, snap = false) {

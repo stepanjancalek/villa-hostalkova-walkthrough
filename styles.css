@@ -18,8 +18,6 @@ html, body {
 .glass-pill {
   display: inline-flex; align-items: center; gap: 7px;
   background: rgba(18, 20, 19, 0.58);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   border-radius: 999px;
@@ -62,7 +60,7 @@ html, body {
 .seg-btn {
   border: none; background: transparent; color: rgba(255, 255, 255, 0.68);
   padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 500;
-  cursor: pointer; transition: all 0.18s ease;
+  cursor: pointer; transition: transform 0.18s ease, opacity 0.18s ease, background-color 0.18s ease;
 }
 .seg-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
 .seg-btn.active {
@@ -72,7 +70,7 @@ html, body {
 
 .icon-pill {
   padding: 8px 13px; cursor: pointer;
-  transition: all 0.18s ease;
+  transition: transform 0.18s ease, opacity 0.18s ease, background-color 0.18s ease;
 }
 .icon-pill:hover { background: rgba(34, 38, 36, 0.76); color: #fff; }
 .icon-pill.active { background: rgba(245, 179, 92, 0.22); border-color: rgba(245, 179, 92, 0.45); color: #ffd9a0; }
@@ -90,7 +88,7 @@ html, body {
   display: inline-flex; align-items: center; gap: 7px;
   border: none; background: transparent; color: rgba(255, 255, 255, 0.74);
   padding: 7px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
-  cursor: pointer; transition: all 0.2s ease; white-space: nowrap;
+  cursor: pointer; transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.2s ease; white-space: nowrap;
 }
 .mood-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.09); }
 .mood-btn.active {
@@ -112,7 +110,7 @@ html, body {
   width: 34px; height: 34px; border-radius: 50%; border: none;
   background: transparent; color: rgba(255, 255, 255, 0.65);
   display: inline-flex; align-items: center; justify-content: center;
-  cursor: pointer; transition: all 0.18s ease;
+  cursor: pointer; transition: transform 0.18s ease, opacity 0.18s ease, background-color 0.18s ease;
 }
 .qa-btn:hover { background: rgba(255, 255, 255, 0.11); color: #fff; }
 .qa-btn.active {
@@ -125,8 +123,6 @@ html, body {
   position: fixed; top: 68px; right: 18px; z-index: 30;
   width: 330px; max-height: calc(100vh - 145px); overflow-y: auto;
   background: rgba(16, 18, 17, 0.84);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 20px; padding: 16px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
@@ -151,7 +147,7 @@ html, body {
   display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
   padding: 9px 11px; border-radius: 13px; border: 1px solid rgba(255, 255, 255, 0.09);
   background: rgba(255, 255, 255, 0.05); color: rgba(255, 255, 255, 0.72);
-  cursor: pointer; text-align: left; transition: all 0.16s ease;
+  cursor: pointer; text-align: left; transition: transform 0.16s ease, opacity 0.16s ease, background-color 0.16s ease;
 }
 .dev-tile:hover { background: rgba(255, 255, 255, 0.1); }
 .dev-tile.on {
@@ -167,7 +163,7 @@ html, body {
 .cam-chip {
   padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(255, 255, 255, 0.06); color: rgba(255, 255, 255, 0.8);
-  font-size: 11.5px; cursor: pointer; transition: all 0.15s ease;
+  font-size: 11.5px; cursor: pointer; transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
 }
 .cam-chip:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
 
@@ -175,7 +171,7 @@ html, body {
 .toast {
   position: fixed; bottom: 82px; left: 50%; transform: translateX(-50%);
   z-index: 40; padding: 8px 16px; border-radius: 999px;
-  background: rgba(18, 20, 19, 0.82); backdrop-filter: blur(16px);
+  background: rgba(18, 20, 19, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.16);
   color: #fff; font-size: 12.5px; font-weight: 500;
   transition: opacity 0.25s ease;
@@ -204,7 +200,7 @@ html, body {
 /* Gallery Modal */
 .modal { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; }
 .modal.hidden { display: none; }
-.modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(10px); }
+.modal-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.72); }
 .modal-card {
   position: relative; z-index: 2; width: min(980px, 92vw); max-height: 86vh; overflow-y: auto;
   background: rgba(18, 20, 19, 0.94); border: 1px solid rgba(255, 255, 255, 0.14);
@@ -227,7 +223,7 @@ html, body {
 .bridge-pill {
   padding: 8px 13px; cursor: pointer;
   color: rgba(245, 242, 235, 0.72);
-  transition: all 0.2s ease;
+  transition: transform 0.2s ease, opacity 0.2s ease, background-color 0.2s ease;
 }
 .bridge-pill:hover { background: rgba(30, 34, 32, 0.76); color: #fff; }
 .bridge-pill.live {
@@ -269,7 +265,7 @@ html, body {
   color: rgba(255, 255, 255, 0.9);
   border-radius: 8px; padding: 5px 9px;
   font-size: 11px; font-weight: 500; cursor: pointer;
-  transition: all 0.15s ease;
+  transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
 }
 .live-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
 .live-btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -296,7 +292,7 @@ html, body {
   background: rgba(255, 255, 255, 0.05);
   color: rgba(255, 255, 255, 0.8);
   border-radius: 999px; padding: 3px 8px;
-  font-size: 10.5px; cursor: pointer; transition: all 0.15s ease;
+  font-size: 10.5px; cursor: pointer; transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
 }
 .mini-chip:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
 .dpad-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 7px 0; }
@@ -336,7 +332,6 @@ html, body {
   position: fixed; top: 76px; z-index: 40; width: 300px;
   max-height: calc(100vh - 170px); overflow-y: auto;
   background: rgba(14, 16, 15, 0.82);
-  backdrop-filter: blur(26px) saturate(160%); -webkit-backdrop-filter: blur(26px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 18px; padding: 14px;
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
   animation: cardIn 0.16s ease-out;
@@ -379,4 +374,9 @@ html, body {
 .cc-note { font-size: 11px; color: rgba(255, 255, 255, 0.5); padding: 6px 0 0; }
 @media (max-width: 720px) {
   .dev-card.left, .dev-card.right { left: 10px; right: 10px; width: auto; top: auto; bottom: 84px; max-height: 50vh; }
+}
+
+/* 60FPS-PERF-CONTAINMENT */
+.hud-top, .hud-bottom, .cc-card, .drawer, .hud-pill, .scene-bar {
+  contain: layout style;
 }

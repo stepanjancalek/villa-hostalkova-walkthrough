@@ -6,9 +6,22 @@ import { showToast } from './ui.js';
 import { bridgeState, sendBridgeCommand, pollBridge, initBridge, renderBridgeUI } from './bridge.js';
 import { DEVICES, devMap, SYS, circuitOn, lightOn, kelvinToHex, createCardUI } from './devices.js';
 import { createCutaway } from './cutaway.js';
-import { buildTechRooms } from './tech_room.js';
+import { buildTechRooms, buildSpaSauna } from './tech_room.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildFurnishing, buildCar, buildRobot, HIDE_NODES } from './furnishing.js';
+import { buildFurnishing, loadBrandedGLB, buildRobot, buildGarageDoor, buildDriveway, makeGrassTexture, DRIVEWAY_RECTS } from './furnishing.js';
+
+// Legacy placeholder furniture / equipment / driveway baked into villa_v4_luxury.glb. ALL are replaced by the procedural
+// furnishing, tech rooms, articulated CAME door and new paver driveway, so they are hidden AND removed from raycasting.
+// Also hidden: the front fence wall + coping (open outside parking), the chequerboard sedum patches (continuous green roof), the built-in
+// jacuzzi water/benches/LED (replaced by jacuzzi_5jet.glb) and the built-in 2NP tub (replaced by freestanding_tub.glb).
+// The old fireplace's baked-in TV screen + fire-glow primitives are hidden by material name (see HIDDEN_MATERIALS) - the Tulikivi Siera replaces them.
+// (Kept on purpose: fireplace body/wall + chimney, 2NP bath vanity/tiles, GREENROOF_*, POOL_*, boulders, bollards, shell.)
+const HIDDEN_GLB_NODES = ['1NP_Dining_Set', '1NP_Kitchen', '1NP_Guest_Bedroom', '1NP_Living_Art_Lamp', '1NP_Living_FloorLamp', '1NP_Living_LSofa',
+  '1NP_Living_Rug', '1NP_Living_Tables', '1NP_Terrace_Furniture', '2NP_Bedroom_202', '2NP_Bedside', '2NP_Master_Bed', '2NP_Master_Rug',
+  '2NP_Study_203', '2NP_Wardrobe', '1PP_Tanks', '1PP_Garage_Interior_EV', '1PP_WG_N_door', '1PP_WG_N_slats', 'TERRAIN_Driveway_And_Walkway',
+  'TERRAIN_Front_Fence_Wall', 'TERRAIN_Front_Fence_Coping', 'GREENROOF_GreenRoof_Sedum_Patches', 'GREENROOF_Jacuzzi_Water', 'GREENROOF_Jacuzzi_Benches',
+  'GREENROOF_Jacuzzi_LED', '2NP_Bath_Tub'];
+const HIDDEN_MATERIALS = new Set(['Mat_Screen', 'Mat_Fire_Glow']);
 
 // ============================================================
 // 1. RENDERER, SCENE, CAMERA & CONTROLS (Andon-grade pipeline)
@@ -28,7 +41,7 @@ const markShadowDirty = () => { renderer.shadowMap.needsUpdate = true; };
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x090e0b);
-scene.fog = new THREE.FogExp2(0x090e0b, 0.019);
+scene.fog = new THREE.FogExp2(0x2a2b52, 0.0072);
 
 const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.25, 320);
 camera.position.set(25.5, 19.5, -24.5);
@@ -136,28 +149,111 @@ function loadPBRSet(folder, repeatX, repeatY, useColor = true) {
   };
 }
 
-const grassPBR = loadPBRSet('leafy_grass', 14, 14, true);
-const meadowPBR = loadPBRSet('leafy_grass', 64, 64, true);
 const woodPBR = loadPBRSet('wood_floor_worn', 6, 6, false);
 const plasterPBR = loadPBRSet('painted_plaster_wall', 6, 6, false);
 const concretePBR = loadPBRSet('concrete_floor_worn_001', 8, 8, false);
 const tilesPBR = loadPBRSet('grey_tiles', 8, 8, false);
-const mudPBR = loadPBRSet('brown_mud', 4, 4, true);
+
+// ---- Procedural 1024² PBR floors (the villa GLB floor meshes ship WITHOUT UVs -> world-space planar UVs are generated in ensureWorldUV) ----
+const FLOOR_TEX = {};
+const rr = (a, b) => a + Math.random() * (b - a);
+function floorCanvases() { return [0, 1, 2].map(() => { const c = document.createElement('canvas'); c.width = c.height = 1024; return c; }); }
+function toTex(cv, srgb) {
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+// Warm natural European oak: 13 plank rows (tile = 2.4 m -> 0.185 m boards), staggered butt joints, varied plank tones + grain fibres, crisp seams.
+function makeOakFloor() {
+  const S = 1024, rows = 13, rh = S / rows;
+  const [cc, cr, cb] = floorCanvases();
+  const g = cc.getContext('2d'), gr = cr.getContext('2d'), gb = cb.getContext('2d');
+  g.fillStyle = '#8a6a43'; g.fillRect(0, 0, S, S); gr.fillStyle = 'rgb(100,100,100)'; gr.fillRect(0, 0, S, S); gb.fillStyle = 'rgb(40,40,40)'; gb.fillRect(0, 0, S, S);
+  const tones = ['#c39b69', '#b98f5c', '#cca677', '#b28853', '#c9a26f', '#bd9664', '#aa7f4e', '#d0ab7c'];
+  for (let r = 0; r < rows; r++) {
+    const y = r * rh, x0 = -rr(40, 520);
+    let x = x0;
+    while (x < S + x0 - 1) {
+      const end = Math.min(x + rr(380, 760), S + x0), tone = tones[(Math.random() * tones.length) | 0], rv = Math.round(rr(88, 112)), bv = Math.round(rr(112, 140));
+      for (const o of [0, S]) {
+        const px = x + o, w = end - x;
+        g.fillStyle = tone; g.fillRect(px, y, w, rh);
+        gr.fillStyle = `rgb(${rv},${rv},${rv})`; gr.fillRect(px, y, w, rh);
+        gb.fillStyle = `rgb(${bv},${bv},${bv})`; gb.fillRect(px, y, w, rh);
+        for (let k = 0; k < 26; k++) {                                         // grain fibres
+          const gy = y + rr(1, rh - 1), dark = Math.random() < 0.55, a = rr(0.05, 0.2), len = rr(80, w);
+          g.strokeStyle = dark ? `rgba(70,42,18,${a})` : `rgba(240,210,160,${a * 0.8})`; g.lineWidth = rr(0.5, 1.8);
+          g.beginPath(); g.moveTo(px + rr(0, w - len), gy); g.bezierCurveTo(px + w * 0.3, gy + rr(-2, 2), px + w * 0.7, gy + rr(-2, 2), px + w, gy + rr(-1.5, 1.5)); g.stroke();
+          gb.strokeStyle = dark ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.07)'; gb.lineWidth = 1; gb.beginPath(); gb.moveTo(px, gy); gb.lineTo(px + w, gy + rr(-1, 1)); gb.stroke();
+        }
+        if (Math.random() < 0.07) { const kx = px + rr(20, w - 20), ky = y + rh / 2; g.fillStyle = 'rgba(75,45,20,0.45)'; g.beginPath(); g.ellipse(kx, ky, rr(3, 6), rr(2, 3.5), 0, 0, 6.283); g.fill(); }
+        g.fillStyle = 'rgba(48,28,12,0.7)'; g.fillRect(px, y, 1.6, rh);       // butt-joint seam
+        gr.fillStyle = 'rgb(165,165,165)'; gr.fillRect(px, y, 1.6, rh);
+        gb.fillStyle = 'rgb(8,8,8)'; gb.fillRect(px, y, 2, rh);
+      }
+      x = end;
+    }
+    g.fillStyle = 'rgba(48,28,12,0.7)'; g.fillRect(0, y, S, 1.6); gr.fillStyle = 'rgb(165,165,165)'; gr.fillRect(0, y, S, 1.6); gb.fillStyle = 'rgb(8,8,8)'; gb.fillRect(0, y, S, 2.2);   // long seam
+  }
+  return { map: toTex(cc, true), roughnessMap: toTex(cr, false), bumpMap: toTex(cb, false) };
+}
+// Large-format warm greige matte porcelain: 2×2 tiles per 1.2 m tile, subtle mottling + fine grout lines.
+function makeGreigeTile() {
+  const S = 1024, T = S / 2;
+  const [cc, cr, cb] = floorCanvases();
+  const g = cc.getContext('2d'), gr = cr.getContext('2d'), gb = cb.getContext('2d');
+  gr.fillStyle = 'rgb(205,205,205)'; gr.fillRect(0, 0, S, S); gb.fillStyle = 'rgb(20,20,20)'; gb.fillRect(0, 0, S, S);
+  const base = ['#cdc3b4', '#d2c8b9', '#c8bdad', '#d0c6b6'];
+  for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
+    const x = i * T, y = j * T;
+    g.fillStyle = base[(i * 2 + j + ((Math.random() * 2) | 0)) % 4]; g.fillRect(x, y, T, T);
+    for (let k = 0; k < 160; k++) { const r = rr(18, 70), px = x + rr(0, T), py = y + rr(0, T), gd = g.createRadialGradient(px, py, 0, px, py, r); gd.addColorStop(0, Math.random() < 0.5 ? 'rgba(255,248,235,0.10)' : 'rgba(110,95,80,0.08)'); gd.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gd; g.fillRect(px - r, py - r, r * 2, r * 2); }
+    for (let k = 0; k < 900; k++) { g.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(60,50,40,0.10)'; g.fillRect(x + rr(0, T), y + rr(0, T), rr(1, 3), rr(1, 3)); }
+    gr.fillStyle = `rgb(${Math.round(rr(108, 124))},${Math.round(rr(108, 124))},${Math.round(rr(108, 124))})`; gr.fillRect(x + 5, y + 5, T - 10, T - 10);   // matte ≈ 0.45
+    gb.fillStyle = 'rgb(150,150,150)'; gb.fillRect(x + 5, y + 5, T - 10, T - 10);
+  }
+  g.fillStyle = '#9f9585'; gr.fillStyle = 'rgb(235,235,235)'; gb.fillStyle = 'rgb(10,10,10)';
+  for (const c of [g, gr, gb]) for (let i = 0; i < 2; i++) { c.fillRect(i * T - 3, 0, 6, S); c.fillRect(0, i * T - 3, S, 6); c.fillRect(S - 3, 0, 3, S); c.fillRect(0, S - 3, S, 3); }
+  return { map: toTex(cc, true), roughnessMap: toTex(cr, false), bumpMap: toTex(cb, false) };
+}
+// Planar world-space UVs for GLB meshes that have none (floors: X/Z; vertical faces: horizontal run / Y)
+function ensureWorldUV(mesh, invTile) {
+  const geo = mesh.geometry;
+  if (!geo || geo.attributes.uv) return;
+  const pos = geo.attributes.position, nrm = geo.attributes.normal;
+  mesh.updateWorldMatrix(true, false);
+  const uv = new Float32Array(pos.count * 2), v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    const ny = nrm ? Math.abs(nrm.getY(i)) : 1, nx = nrm ? Math.abs(nrm.getX(i)) : 0;
+    if (ny > 0.5) { uv[i * 2] = v.x * invTile; uv[i * 2 + 1] = v.z * invTile; }
+    else { uv[i * 2] = (nx > 0.5 ? v.z : v.x) * invTile; uv[i * 2 + 1] = v.y * invTile; }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+// Lush European lawn: procedural multi-tone meadow + blade grain (tile = 2.2 m on the terrain, UVs generated in prepareLawn)
+const LAWN_TILE = 2.2;
+const grassTex = makeGrassTexture(1);
+grassTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+const meadowTex = grassTex.clone(); meadowTex.repeat.set(95, 95); meadowTex.needsUpdate = true;
+const _gRef = new THREE.Color(0x6d8252), _gMul = new THREE.Color();
+// mood grass tints were authored as absolute colours; convert to a multiplier on the (already green) texture
+function grassMul(hex, k = 1) { _gMul.setHex(hex); _gMul.r = _gMul.r / _gRef.r * k; _gMul.g = _gMul.g / _gRef.g * k; _gMul.b = _gMul.b / _gRef.b * k; return _gMul; }
 
 // Seamless Extended Meadow Disc (eliminates any floating green square edge!)
 const extendedMeadowMat = new THREE.MeshStandardMaterial({
-  map: meadowPBR.map,
-  normalMap: meadowPBR.normalMap,
-  normalScale: new THREE.Vector2(0.85, 0.85),
-  roughnessMap: meadowPBR.roughnessMap,
-  roughness: 0.96,
+  map: meadowTex,
+  roughness: 0.94,
   metalness: 0.0,
-  color: new THREE.Color(0x566942),
-  envMapIntensity: 0.28,
+  color: new THREE.Color(0xffffff),
+  envMapIntensity: 0.12,
 });
 const extendedMeadow = new THREE.Mesh(new THREE.CircleGeometry(155, 72), extendedMeadowMat);
 extendedMeadow.rotation.x = -Math.PI / 2;
-extendedMeadow.position.set(6, -2.55, -2);
+// The meadow disc is the visible ground wherever the terrain mesh dips below it. It MUST sit just under the paver / garage-slab
+// level (Y -2.70): at the old Y -2.55 it blanketed the driveway, the walkway and the guest bay (the "no driveway" bug).
+const MEADOW_Y = -2.72;
+extendedMeadow.position.set(6, MEADOW_Y, -2);
 extendedMeadow.receiveShadow = true;
 scene.add(extendedMeadow);
 
@@ -200,13 +296,14 @@ const roomLights = {
   study:      makeRoomLight(0xffc478, 10.0, [5.4, 5.05, -9.6]),
   bath2np:    makeRoomLight(0xffd9aa,  8.5, [1.6, 5.00, -3.6]),
   bedroom2:   makeRoomLight(0xffb060,  8.5, [1.6, 5.00, -8.5]),
-  fireplace:  makeRoomLight(0xff6b22,  7.5, [6.3, 0.78, -10.35]),
+  fireplace:  makeRoomLight(0xff6b22,  7.5, [6.55, 0.62, -8.7]),   // ember light in front of the Tulikivi Siera firebox
   garage:     makeRoomLight(0xffe0b2, 11.5, [12.6, -0.75, 3.0]),
   entrance:   makeRoomLight(0xffb463,  9.0, [8.4, -0.60, -3.0]),
   tech:       makeRoomLight(0xd5e6ff,  8.0, [13.5, -0.9, -5.3]),
   pool:       makeRoomLight(0x2cd8ff, 14.0, [16.0, 0.45, -13.2]),
   jacuzzi:    makeRoomLight(0x42e8ff,  8.5, [14.1, 0.75, -2.1]),
 };
+const saunaLamp = makeRoomLight(0xff9a45, 5.5, [1.0, -1.85, -5.0]);   // warm cedar glow inside the 1PP sauna cabin (no shadows)
 const bollardLights = [
   makeRoomLight(0xffaa52, 10.0, [6.5, -1.0, 4.5]),
   makeRoomLight(0xffaa52, 12.0, [8.0, 0.85, -14.2]),
@@ -218,35 +315,35 @@ const POOL_COL = new THREE.Color(0x2cd8ff), JAC_COL = new THREE.Color(0x42e8ff);
 // ============================================================
 const MOODS = {
   evening: {
-    bg: 0x0b120e, top: 0x070d17, horizon: 0x121d18, ground: 0x090e0b, fog: 0x0b120e, fogDens: 0.0145,
+    bg: 0x0b120e, top: 0x0a0f22, horizon: 0x2a2b52, ground: 0x090e0b, fog: 0x2a2b52, fogDens: 0.0072,   // twilight blue-violet
     sunPos: [26, 28, -18], sunCol: 0x9bb8eb, sunInt: 1.05, hemiSky: 0x6280ad, hemiGnd: 0x242e1d, hemiInt: 0.54,
     exposure: 1.24, envInt: 0.72, grassTint: 0x768f59, intMult: 1.48, poolMult: 1.35, bollardMult: 1.45, emWarm: 4.4, emPool: 4.8,
     solarKw: 0.4, batSoc: 88, kelvin: 2700, bright: 1,
-    overrides: { living: true, dining: true, kitchen: true, guest: true, fireplace: true, master: true, bedroom2: true, study: true, bath2np: true, entrance: true, tech: true, garage: true, bollards: true, pool: true, jacuzzi: true, tv: false },
+    overrides: { living: true, dining: true, kitchen: true, guest: true, fireplace: true, master: true, bedroom2: true, study: true, bath2np: true, entrance: true, tech: true, garage: true, bollards: true, pool: true, jacuzzi: true, tv: false, sauna: true },
   },
   movie: {
-    bg: 0x05070a, top: 0x03050a, horizon: 0x080d14, ground: 0x050706, fog: 0x05070a, fogDens: 0.021,
+    bg: 0x05070a, top: 0x03050a, horizon: 0x070b16, ground: 0x050706, fog: 0x070b16, fogDens: 0.0095,   // midnight
     sunPos: [-18, 22, 16], sunCol: 0x5c7ab8, sunInt: 0.35, hemiSky: 0x2d3f63, hemiGnd: 0x0f120d, hemiInt: 0.22,
     exposure: 1.15, envInt: 0.42, grassTint: 0x455635, intMult: 0.65, poolMult: 1.35, bollardMult: 0.9, emWarm: 2.2, emPool: 4.8,
     solarKw: 0.0, batSoc: 82, kelvin: 2200, bright: 0.7,
     overrides: { living: false, dining: false, kitchen: false, guest: false, fireplace: true, master: false, bedroom2: false, study: false, bath2np: false, entrance: false, tech: true, garage: false, bollards: true, pool: true, jacuzzi: true, tv: true },
   },
   day: {
-    bg: 0x131a1f, top: 0x203a61, horizon: 0x4b6378, ground: 0x1a2119, fog: 0x1a242b, fogDens: 0.011,
+    bg: 0x131a1f, top: 0x2a4a78, horizon: 0xb9bcb2, ground: 0x1a2119, fog: 0xb9bcb2, fogDens: 0.0055,   // soft warm sky haze
     sunPos: [24, 34, -22], sunCol: 0xfff5e4, sunInt: 1.85, hemiSky: 0x9ec0e8, hemiGnd: 0x3b4532, hemiInt: 0.68,
     exposure: 1.08, envInt: 0.85, grassTint: 0x6d8252, intMult: 0.85, poolMult: 0.55, bollardMult: 0.35, emWarm: 2.2, emPool: 1.8,
     solarKw: 5.8, batSoc: 96, kelvin: 4500, bright: 1,
     overrides: { living: true, dining: true, kitchen: true, guest: false, fireplace: false, master: false, bedroom2: false, study: true, bath2np: true, entrance: true, tech: true, garage: false, bollards: false, pool: false, jacuzzi: false, tv: false },
   },
   morning: {
-    bg: 0x25394f, top: 0x4580c7, horizon: 0xe6d4be, ground: 0x3f5238, fog: 0x99b1c2, fogDens: 0.0072,
+    bg: 0x25394f, top: 0x4580c7, horizon: 0xe6d4be, ground: 0x3f5238, fog: 0xe2c898, fogDens: 0.0062,   // golden mist
     sunPos: [-26, 22, -22], sunCol: 0xffe2b5, sunInt: 2.45, hemiSky: 0xcfe4ff, hemiGnd: 0x4a593d, hemiInt: 0.85,
     exposure: 1.05, envInt: 0.95, grassTint: 0x778c58, intMult: 0.28, poolMult: 0.35, bollardMult: 0.0, emWarm: 0.8, emPool: 1.2,
     solarKw: 6.4, batSoc: 79, kelvin: 3500, bright: 1,
     overrides: { living: false, dining: false, kitchen: true, guest: false, fireplace: false, master: false, bedroom2: false, study: false, bath2np: false, entrance: false, tech: true, garage: false, bollards: false, pool: false, jacuzzi: false, tv: false },
   },
   away: {
-    bg: 0x070a0d, top: 0x04070d, horizon: 0x0b1115, ground: 0x050706, fog: 0x070a0d, fogDens: 0.0175,
+    bg: 0x070a0d, top: 0x04070d, horizon: 0x0b1115, ground: 0x050706, fog: 0x0b1115, fogDens: 0.0095,
     sunPos: [-22, 24, 18], sunCol: 0x4f6aa0, sunInt: 0.45, hemiSky: 0x33466b, hemiGnd: 0x10140e, hemiInt: 0.28,
     exposure: 1.18, envInt: 0.45, grassTint: 0x4a5c38, intMult: 1.0, poolMult: 0.6, bollardMult: 0.8, emWarm: 0.4, emPool: 1.0,
     solarKw: 0.2, batSoc: 91, kelvin: 2700, bright: 0.5,
@@ -258,19 +355,21 @@ let currentMood = 'evening';
 let currentFloor = '1np';
 const emissiveMats = { warm: [], fire: [], pool: [], jacuzzi: [], screen: [] };
 const groups = {};
-let garageDoorMeshes = [];
-let garageDoorOpenFrac = 0;
+let garageDoor = null;      // articulated CAME door (furnishing.js buildGarageDoor)
+let garageDoorOpenFrac = 0, garageDoorT = 0;
 let roborockObj = null;
 let roborockPhase = 0;
 let glowRefs = {};
-let furnRefs = null, techRefs = null;
+let furnRefs = null, techRefs = null, spaRefs = null;
+let meadowGroup = null, hillsGroup = null;
+let fireBase = 0;
 let cutaway = null;
 let poolEnclosure = [];
 let poolCoverFrac = 0;
 let valveFrac = 0;
 let lawnMesh = null, lawnMaterial = null, villaRoot = null, landGroup = null;
 let sceneReady = false;
-const pickables = [];        // Object3D (or Groups) carrying userData.dev
+const pickables = [];        // clickableTargets[]: compact list of interactive device root Objects (userData.dev) - the ONLY things hover/click raycasts test
 let basementGround = null;
 
 // ============================================================
@@ -285,6 +384,7 @@ const CAM_VIEWS = {
   tech:       { pos: [19.8,  8.6, -12.6], tgt: [13.4, -2.2, -5.7], floor: '1pp' },
   pool:       { pos: [26.0, 10.5, -23.5], tgt: [15.5, 0.4, -12.8], floor: 'exterior' },
   entrance:   { pos: [21.5, 10.5,  19.5], tgt: [8.5, 0.2,  1.2],   floor: 'exterior' },
+  spa:        { pos: [9.5, 2.6, -8.2], tgt: [1.6, -1.9, -3.4], floor: '1pp' },
   greenroof:  { pos: [25.0,  9.5,  -4.5], tgt: [13.5, 1.2, -4.5],  floor: 'exterior' },
 };
 
@@ -315,6 +415,8 @@ function setFloor(floor, moveCam = true) {
   if (lawnMesh) lawnMesh.visible = !basement;
   extendedMeadow.visible = !basement;
   if (landGroup) landGroup.visible = !basement;
+  if (meadowGroup) meadowGroup.visible = !basement;
+  if (hillsGroup) hillsGroup.visible = !basement;
   if (basementGround) basementGround.visible = basement;
   if (cutaway) cutaway.setMode(floor);
   document.querySelectorAll('#floor-bar .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.floor === floor));
@@ -334,6 +436,19 @@ function setView(key, animate = true) {
   requestRender();
 }
 
+// HUD / telemetry text: only written when the value changed and at most every 500 ms (never from the render loop)
+const hudLast = new Map(), hudPending = new Map();
+let hudTimer = null;
+function hudSet(el, txt) {
+  if (!el || hudLast.get(el) === txt) return;
+  hudPending.set(el, txt);
+  if (hudTimer) return;
+  hudTimer = setTimeout(() => {
+    hudTimer = null;
+    for (const [e, t] of hudPending) if (hudLast.get(e) !== t) { hudLast.set(e, t); e.textContent = t; }
+    hudPending.clear();
+  }, 500);
+}
 // ---- lighting application (cheap: ~16 lights, no allocations besides colour sets) --------------
 const _c = new THREE.Color();
 function applyLighting() {
@@ -353,8 +468,8 @@ function applyLighting() {
   hemiLight.intensity = m.hemiInt;
   renderer.toneMappingExposure = m.exposure;
   scene.environmentIntensity = m.envInt;
-  extendedMeadowMat.color.setHex(m.grassTint);
-  if (lawnMaterial) lawnMaterial.color.setHex(m.grassTint);
+  extendedMeadowMat.color.copy(grassMul(m.grassTint, 0.9));
+  if (lawnMaterial) lawnMaterial.color.copy(grassMul(m.grassTint));
 
   let warmSum = 0, warmN = 0;
   for (const d of DEVICES) {
@@ -364,6 +479,7 @@ function applyLighting() {
     let mult = m.intMult;
     if (d.id === 'pool' || d.id === 'jacuzzi') mult = m.poolMult;
     l.intensity = on ? d.base * d.bright * mult : 0;
+    if (d.id === 'fireplace') fireBase = l.intensity;
     if (d.cat === 'light') {
       if (d.id !== 'fireplace') l.color.setHex(kelvinToHex(d.kelvin));
       if (on) { warmSum += d.bright; warmN++; }
@@ -384,6 +500,19 @@ function applyLighting() {
   emissiveMats.pool.forEach((mat) => { mat.emissiveIntensity = poolOn ? m.emPool : 0.05; });
   emissiveMats.jacuzzi.forEach((mat) => { mat.emissiveIntensity = jacOn ? m.emPool : 0.05; });
   if (furnRefs && furnRefs.cyanMat) furnRefs.cyanMat.emissiveIntensity = poolOn || jacOn ? 3.5 : 0.1;
+  if (furnRefs) {
+    if (furnRefs.flame) furnRefs.flame.visible = lightOn(devMap.fireplace);
+    if (furnRefs.jacWater) furnRefs.jacWater.material.color.setHex(jacOn ? 0x4fb7e8 : 0x2b6f93);
+    if (furnRefs.jacGlow) furnRefs.jacGlow.visible = jacOn;
+  }
+  // Harvia Cilindro sauna: stove core + under-bench cedar LEDs + warm cabin light + steam follow power / LED / steam toggles
+  const saunaOn = lightOn(devMap.sauna);
+  if (spaRefs) {
+    spaRefs.coreMat.emissiveIntensity = saunaOn ? 1.6 + (SYS.sauna.target - 60) / 40 * 2.6 : 0.05;
+    spaRefs.ledMat.emissiveIntensity = saunaOn && SYS.sauna.led ? 3.0 : 0.1;
+    spaRefs.steam.visible = saunaOn && SYS.sauna.steam;
+  }
+  saunaLamp.intensity = saunaOn ? (SYS.sauna.led ? 4.2 : 2.4) : 0;
   emissiveMats.screen.forEach((mat) => {
     mat.emissive.setHex(devMap.tv.on ? 0x3f7eff : 0x0b0e14);
     mat.emissiveIntensity = devMap.tv.on ? 2.8 : 0.15;
@@ -399,9 +528,8 @@ function applyLighting() {
   // energy readouts
   const solar = Math.max(0, m.solarKw);
   SYS.solar.kw = solar; SYS.solar.soc = m.batSoc;
-  const kwEl = document.getElementById('solar-kw'), socEl = document.getElementById('bat-soc');
-  if (kwEl) kwEl.textContent = solar.toFixed(1) + ' kW';
-  if (socEl) socEl.textContent = m.batSoc + '%';
+  hudSet(document.getElementById('solar-kw'), solar.toFixed(1) + ' kW');
+  hudSet(document.getElementById('bat-soc'), m.batSoc + '%');
   updateUIState();
   requestRender();
 }
@@ -428,22 +556,28 @@ function upgradeMaterial(mat) {
   if (!mat || !mat.isMeshStandardMaterial) return;
   const n = mat.name || '';
   if (n === 'Mat_Lawn') {
-    mat.map = grassPBR.map;
-    mat.normalMap = grassPBR.normalMap;
-    mat.normalScale = new THREE.Vector2(0.9, 0.9);
-    mat.roughnessMap = grassPBR.roughnessMap;
-    mat.roughness = 0.95;
+    mat.map = grassTex;
+    mat.bumpMap = grassTex; mat.bumpScale = 1.4;      // blade grain read from the same texture
+    mat.normalMap = null; mat.roughnessMap = null;
+    mat.roughness = 0.92;                             // matte meadow: zero plastic specular shine
     mat.metalness = 0.0;
-    mat.color.setHex(0x566942);
-    mat.envMapIntensity = 0.28;
+    mat.color.set(0xffffff);
+    mat.envMapIntensity = 0.1;
+    mat.specularIntensity = 0.0;
     lawnMaterial = mat;
     mat.needsUpdate = true;
+  } else if (n === 'Mat_Sedum_A' || n === 'Mat_Sedum_B' || n === 'Mat_Sedum_C' || n === 'Mat_Sedum_D' || n === 'Mat_Lavender' || n === 'Mat_Grass_Orn') {
+    // organic natural sedum greens & muted sage (no neon / purple blobs); open green roof stays 100 % faithful
+    const SEDUM = { Mat_Sedum_A: 0x58774a, Mat_Sedum_B: 0x6c8a58, Mat_Sedum_C: 0x4a6641, Mat_Sedum_D: 0x7f9372, Mat_Lavender: 0x8a9a80, Mat_Grass_Orn: 0x8a9a62 };
+    mat.color.setHex(SEDUM[n]);
+    if (mat.emissive) mat.emissive.setHex(0x000000);
+    mat.roughness = 0.96; mat.metalness = 0.0; mat.envMapIntensity = 0.2;
+    mat.needsUpdate = true;
   } else if (n === 'Mat_Oak_Floor') {
-    mat.normalMap = woodPBR.normalMap;
-    mat.normalScale = new THREE.Vector2(0.35, 0.35);
-    mat.roughnessMap = woodPBR.roughnessMap;
-    mat.roughness = 0.42;
-    mat.envMapIntensity = 0.85;
+    const t = FLOOR_TEX.oak || (FLOOR_TEX.oak = makeOakFloor());
+    mat.color.set(0xffffff); mat.map = t.map; mat.roughnessMap = t.roughnessMap; mat.bumpMap = t.bumpMap; mat.bumpScale = 1.1;
+    mat.normalMap = null; mat.roughness = 1.0;           // roughnessMap carries the ≈0.38 satin-oil finish
+    mat.metalness = 0.0; mat.envMapIntensity = 0.45;     // light glides across the boards without a mirror-like sheen
     mat.needsUpdate = true;
   } else if (n === 'Mat_Plaster_Int' || n === 'Mat_Plaster_Ext') {
     mat.normalMap = plasterPBR.normalMap;
@@ -456,7 +590,12 @@ function upgradeMaterial(mat) {
     mat.normalScale = new THREE.Vector2(0.45, 0.45);
     mat.roughness = 0.82;
     mat.needsUpdate = true;
-  } else if (n === 'Mat_Tile_Light' || n === 'Mat_Bath_Green') {
+  } else if (n === 'Mat_Tile_Light') {
+    const t = FLOOR_TEX.tile || (FLOOR_TEX.tile = makeGreigeTile());
+    mat.color.set(0xffffff); mat.map = t.map; mat.roughnessMap = t.roughnessMap; mat.bumpMap = t.bumpMap; mat.bumpScale = 0.8;
+    mat.normalMap = null; mat.roughness = 1.0; mat.metalness = 0.0; mat.envMapIntensity = 0.35;
+    mat.needsUpdate = true;
+  } else if (n === 'Mat_Bath_Green') {
     mat.normalMap = tilesPBR.normalMap;
     mat.normalScale = new THREE.Vector2(0.3, 0.3);
     mat.roughness = 0.36;
@@ -503,7 +642,24 @@ function groundYAt(x, z, fallback = -0.3) {
   if (!lawnMesh) return fallback;
   downRay.set(_o.set(x, 22, z), downDir);
   const hits = downRay.intersectObject(lawnMesh, false);
-  return hits.length > 0 ? hits[0].point.y : fallback;
+  return hits.length > 0 ? Math.max(hits[0].point.y, MEADOW_Y) : fallback; // plants never sink below the visible ground plane
+}
+
+// TERRAIN_Lawn ships without UVs (every texel sampled one flat colour = muddy lumps): generate world-space tiling UVs, and
+// sink the grid under the paver footprints so grass can never poke through the driveway / bay / walkway.
+function prepareLawn(mesh) {
+  const geo = mesh.geometry, pos = geo.attributes.position;
+  const uv = new Float32Array(pos.count * 2);
+  let carved = 0;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    uv[i * 2] = x / LAWN_TILE; uv[i * 2 + 1] = z / LAWN_TILE;
+    for (const [x0, x1, z0, z1] of DRIVEWAY_RECTS) {
+      if (x >= x0 && x <= x1 && z >= z0 && z <= z1 && pos.getY(i) > -2.85) { pos.setY(i, -2.9); carved++; break; }
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  if (carved) { pos.needsUpdate = true; geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere(); }
 }
 
 // ============================================================
@@ -541,6 +697,152 @@ function mergeByMaterial(root) {
     const m = new THREE.Mesh(merged, mat); m.castShadow = true; m.receiveShadow = true; out.add(m);
   }
   return out;
+}
+
+// ---- Wind: ONE shared uniform drives every blade / stem / flower head in the vertex shader (zero per-instance CPU work) ----
+const windUniform = { value: 0 };
+function windify(mat, heightRef) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = windUniform;
+    shader.vertexShader = 'uniform float uWindTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        vec3 iPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+      #else
+        vec3 iPos = vec3(0.0);
+      #endif
+      float wh = clamp(transformed.y / ${heightRef.toFixed(2)}, 0.0, 1.0);
+      float wph = iPos.x * 0.31 + iPos.z * 0.23;
+      float gust = sin(uWindTime * 1.35 + wph) * 0.65 + sin(uWindTime * 2.3 + wph * 1.9) * 0.35;
+      transformed.x += gust * 0.17 * wh * wh;
+      transformed.z += (gust * 0.08 + sin(uWindTime * 0.7 + wph * 0.6) * 0.05) * wh * wh;`);
+  };
+  mat.customProgramCacheKey = () => 'wind' + heightRef;
+  return mat;
+}
+
+// ---- Czech wildflower meadow ("luční kvítí") on the backyard slope: Z -13.5..-42, X -16..32 ----
+// Terrain heights come from a coarse grid of real raycasts onto the lawn mesh (bilinear in between); every interior footprint, terrace,
+// pool pit and the front driveway / parking are excluded with a >= 0.40 m buffer so nothing ever grows through a floor or paver.
+const MEADOW_EXCLUDE = [
+  [-1.2, 16.6, -12.6, 8.4],     // 1PP / 1NP / garage / covered entrance footprint
+  [-1.2, 13.2, -18.8, -7.5],    // terraces, patios, walkways
+  [11.8, 19.2, -18.4, -8.8],    // pool pit + surround
+  [1.5, 17.0, 6.8, 22.0],       // front driveway + outside parking
+];
+const MEADOW_BUFFER = 0.4;
+const inMeadowExclusion = (x, z) => MEADOW_EXCLUDE.some(([x0, x1, z0, z1]) => x > x0 - MEADOW_BUFFER && x < x1 + MEADOW_BUFFER && z > z0 - MEADOW_BUFFER && z < z1 + MEADOW_BUFFER);
+function buildMeadow() {
+  const g = new THREE.Group(); g.name = 'Group_Meadow';
+  const X0 = -16, X1 = 32, Z0 = -42, Z1 = -13.5, STEP = 1.5;
+  const nx = Math.ceil((X1 - X0) / STEP) + 1, nz = Math.ceil((Z1 - Z0) / STEP) + 1;
+  const grid = new Float32Array(nx * nz);
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) grid[j * nx + i] = groundYAt(X0 + i * STEP, Z0 + j * STEP, MEADOW_Y);   // real raycasts onto TERRAIN_Lawn
+  const heightAt = (x, z) => {
+    const fx = Math.min(nx - 1.001, Math.max(0, (x - X0) / STEP)), fz = Math.min(nz - 1.001, Math.max(0, (z - Z0) / STEP));
+    const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j;
+    const a = grid[j * nx + i], b = grid[j * nx + i + 1], c = grid[(j + 1) * nx + i], d = grid[(j + 1) * nx + i + 1];
+    return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+  };
+  const spots = (count) => {
+    const out = [];
+    for (let tries = 0; out.length < count && tries < count * 12; tries++) {
+      const x = X0 + Math.random() * (X1 - X0), z = Z0 + Math.random() * (Z1 - Z0);
+      if (!inMeadowExclusion(x, z)) out.push([x, heightAt(x, z) - 0.02, z]);
+    }
+    return out;
+  };
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), pv = new THREE.Vector3(), sv = new THREE.Vector3(), col = new THREE.Color();
+
+  // 2,400 swaying grass tufts (3 crossed tapered blades each)
+  const parts = [];
+  for (let k = 0; k < 3; k++) {
+    const bg = new THREE.PlaneGeometry(0.075, 1, 1, 4), p = bg.attributes.position, cols = [];
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i) + 0.5;
+      p.setX(i, p.getX(i) * (1 - 0.88 * y)); p.setY(i, y); p.setZ(i, y * y * 0.14 * (k % 2 ? -1 : 1));
+      col.setRGB(0.55 + 0.45 * y, 0.6 + 0.4 * y, 0.45 + 0.3 * y); cols.push(col.r, col.g, col.b);
+    }
+    bg.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3)); bg.rotateY(k * Math.PI / 3); parts.push(bg);
+  }
+  const grass = new THREE.InstancedMesh(mergeGeometries(parts), windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.92, envMapIntensity: 0.15 }), 1.0), 2400);
+  const blade = [0x6f8f3c, 0x86a047, 0xa8a45a, 0xc9b562, 0x7d9a45, 0x93a84e, 0x5f8a3a];
+  spots(2400).forEach(([x, y, z], i) => {
+    const h = 0.55 + Math.random() * 0.75, w = 0.8 + Math.random() * 0.7;
+    grass.setMatrixAt(i, m4.compose(pv.set(x, y, z), q.setFromEuler(e.set(0, Math.random() * 6.283, 0)), sv.set(w, h, w)));
+    grass.setColorAt(i, col.setHex(blade[(Math.random() * blade.length) | 0]).offsetHSL(0, 0, (Math.random() - 0.5) * 0.06));
+  });
+  grass.instanceMatrix.needsUpdate = true; grass.instanceColor.needsUpdate = true; grass.frustumCulled = false; grass.name = 'Meadow_Grass'; g.add(grass);
+
+  // 1,200 wildflowers: slender stem + coloured head, same wind function
+  const stemGeo = new THREE.CylinderGeometry(0.005, 0.009, 0.62, 4).translate(0, 0.31, 0);
+  const headGeo = mergeGeometries([new THREE.SphereGeometry(0.05, 9, 5).scale(1, 0.42, 1).translate(0, 0.64, 0), new THREE.SphereGeometry(0.026, 6, 4).translate(0, 0.655, 0)].map((x) => x.toNonIndexed()));
+  const stems = new THREE.InstancedMesh(stemGeo, windify(new THREE.MeshStandardMaterial({ color: 0x4f7c36, roughness: 0.9 }), 0.65), 1200);
+  const heads = new THREE.InstancedMesh(headGeo, windify(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, side: THREE.DoubleSide, emissive: 0x111111 }), 0.65), 1200);
+  const petals = [0xd8201c, 0xc81d25, 0xf4f2ea, 0xffffff, 0xf2d13a, 0x4a68d8, 0x5b7fe0, 0xf5c518, 0x9a6bc0, 0x7a62b8];   // poppy · daisy · cornflower · buttercup · clover/sage
+  spots(1200).forEach(([x, y, z], i) => {
+    const sc = 0.7 + Math.random() * 0.65;
+    m4.compose(pv.set(x, y, z), q.setFromEuler(e.set((Math.random() - 0.5) * 0.25, Math.random() * 6.283, (Math.random() - 0.5) * 0.25)), sv.set(sc, sc, sc));
+    stems.setMatrixAt(i, m4); heads.setMatrixAt(i, m4);
+    heads.setColorAt(i, col.setHex(petals[(Math.random() * petals.length) | 0]));
+  });
+  for (const m of [stems, heads]) { m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; g.add(m); }
+  heads.instanceColor.needsUpdate = true; stems.name = 'Meadow_Stems'; heads.name = 'Meadow_Flowers';
+  return g;
+}
+
+// ---- Rolling Wallachian / Hošťálková hills (Hostýnské & Vsetínské vrchy): radius 40..232 m, heights 6..32 m, NO alpine peaks ----
+const HILL_C = { x: 6, z: -2 }, HILL_R0 = 40, HILL_R1 = 232;
+function hillShape(r, th) {
+  const ramp = THREE.MathUtils.smoothstep(r, HILL_R0, 80), far = THREE.MathUtils.smoothstep(r, 55, HILL_R1);
+  const n = 0.5 + 0.5 * (0.5 * Math.sin(th * 3 + r * 0.031 + 0.7) + 0.3 * Math.sin(th * 7 - r * 0.047 + 1.9) + 0.2 * Math.sin(th * 13 + r * 0.021 + 4.2));
+  const ridge = 0.5 + 0.5 * Math.sin(r * 0.045 + th * 2 + Math.sin(th * 5) * 1.3);          // soft rolling ridge bands
+  const k = 0.6 * n + 0.4 * ridge;
+  return { h: (6 + 26 * (0.15 + 0.85 * far) * (0.45 + 0.55 * k)) * ramp, k, far };
+}
+function buildHills() {
+  const g = new THREE.Group(); g.name = 'Group_Hills';
+  const RINGS = 56, SEGS = 168, pos = [], cols = [], idx = [];
+  const meadow = new THREE.Color(0x70a04c), spruce = new THREE.Color(0x2c5a3a), mist = new THREE.Color(0x7d9ba6), c = new THREE.Color();
+  for (let i = 0; i <= RINGS; i++) {
+    const t = i / RINGS, r = HILL_R0 + (HILL_R1 - HILL_R0) * Math.pow(t, 1.15);
+    for (let j = 0; j <= SEGS; j++) {
+      const th = (j / SEGS) * Math.PI * 2, s = hillShape(r, th);
+      pos.push(HILL_C.x + Math.cos(th) * r, MEADOW_Y - 0.15 + s.h, HILL_C.z + Math.sin(th) * r);
+      // lush meadow green -> deep spruce green (higher / ridge) -> misty blue-green with distance
+      c.copy(meadow).lerp(spruce, THREE.MathUtils.smoothstep(r, 55, 130) * (0.55 + 0.45 * s.k));
+      c.lerp(mist, THREE.MathUtils.smoothstep(r, 120, HILL_R1) * 0.85);
+      c.offsetHSL(0, 0, (Math.sin(j * 1.7 + i * 0.9) * 0.5) * 0.025);
+      cols.push(c.r, c.g, c.b);
+    }
+  }
+  for (let i = 0; i < RINGS; i++) for (let j = 0; j < SEGS; j++) { const a = i * (SEGS + 1) + j, b = a + SEGS + 1; idx.push(a, a + 1, b, b, a + 1, b + 1); }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3)); geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const hills = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, envMapIntensity: 0.12 }));
+  hills.name = 'Hills_Wallachia'; g.add(hills);
+
+  // ~450 low-poly spruces on the ridges + forest edges: 2 InstancedMesh = 2 draw calls
+  const cones = [[1.5, 2.3, 1.7], [1.15, 2.1, 2.9], [0.8, 1.9, 3.95]].map(([rad, h, y]) => new THREE.ConeGeometry(rad, h, 7).translate(0, y, 0));
+  const foliage = new THREE.InstancedMesh(mergeGeometries(cones), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true, envMapIntensity: 0.1 }), 450);
+  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.12, 0.2, 1.4, 5).translate(0, 0.7, 0), new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 1 }), 450);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), pv = new THREE.Vector3(), sv = new THREE.Vector3();
+  const greens = [0x1f4a2c, 0x2b5a35, 0x35653c, 0x2a5040, 0x244f30];
+  let n = 0;
+  for (let tries = 0; n < 450 && tries < 9000; tries++) {
+    const r = 62 + Math.pow(Math.random(), 0.8) * 168, th = Math.random() * Math.PI * 2, s = hillShape(r, th);
+    if (Math.random() > 0.2 + 0.8 * s.k * s.k) continue;                 // forests gather on ridges, meadows stay open
+    const sc = (2.2 + Math.random() * 2.6) * (1 + s.far * 0.9);
+    m4.compose(pv.set(HILL_C.x + Math.cos(th) * r, MEADOW_Y - 0.15 + s.h - 0.1, HILL_C.z + Math.sin(th) * r), q.setFromEuler(e.set(0, Math.random() * 6.283, 0)), sv.set(sc * (0.85 + Math.random() * 0.3), sc, sc * (0.85 + Math.random() * 0.3)));
+    foliage.setMatrixAt(n, m4); trunks.setMatrixAt(n, m4);
+    foliage.setColorAt(n, new THREE.Color(greens[(Math.random() * greens.length) | 0]).lerp(mist, THREE.MathUtils.smoothstep(r, 130, 230) * 0.6));
+    n++;
+  }
+  foliage.count = trunks.count = n;
+  foliage.instanceMatrix.needsUpdate = trunks.instanceMatrix.needsUpdate = true; foliage.instanceColor.needsUpdate = true;
+  foliage.frustumCulled = trunks.frustumCulled = false;
+  g.add(foliage, trunks);
+  return g;
 }
 
 async function populateAssets() {
@@ -584,8 +886,7 @@ async function populateAssets() {
   const shrubs = [
     [leafy, -1.2, -2.0, 0.95, 0.3], [fern, -1.1, -3.6, 1.05, 1.1], [hosta, -1.1, -5.1, 1.1, 2.0], [leafy, -1.2, -6.8, 1.00, 0.8],
     [bloom, -1.0, -8.2, 1.15, 1.7], [grass, -1.2, -9.8, 1.1, 0.4], [hosta, -1.1, -11.2, 1.0, 2.4],
-    [grass, 1.3, 2.4, 1.05, 0.5], [fern, 3.1, 3.1, 0.95, 1.8], [leafy, 1.8, 10.6, 1.1, 0.9], [hosta, 3.5, 10.7, 1.05, 2.2],
-    [bloom, 5.2, 10.6, 1.1, 1.3], [leafy, 6.5, 10.5, 0.95, 3.0],
+    [grass, 1.3, 2.4, 1.05, 0.5], [fern, 3.1, 3.1, 0.95, 1.8],   // (no shrubs in the open outside parking X 2.2..10.3 / Z 7.7..18.5)
     [leafy, 16.8, 5.5, 1.05, 0.6], [grass, 16.8, 2.2, 1.1, 1.5], [fern, 16.9, -1.2, 1.05, 2.7], [hosta, 16.8, -4.6, 1.05, 0.9], [bloom, 16.9, -7.2, 1.1, 1.9],
     [grass, 19.2, -10.5, 1.15, 0.3], [leafy, 19.3, -13.0, 1.1, 1.7], [fern, 19.2, -15.5, 1.1, 2.9], [hosta, 16.5, -18.3, 1.15, 0.8], [bloom, 14.5, -18.2, 1.1, 2.1],
     [grass, 1.5, -15.8, 1.05, 0.4], [hosta, 4.2, -16.0, 1.1, 1.6], [bloom, 7.5, -16.1, 1.15, 2.5], [fern, 10.2, -15.9, 1.05, 0.9], [leafy, -0.5, -14.8, 1.0, 1.4],
@@ -597,12 +898,8 @@ async function populateAssets() {
   landGroup.clear();
   bakedLand.children.slice().forEach((c) => landGroup.add(c));
 
-  // Procedural EV in the garage bay (x 9.6..15.6, z 1.05..7.4) and Roborock in the living room
-  const carInst = buildCar();
-  carInst.position.set(12.75, -2.70, 3.4);
-  carInst.userData.dev = 'ev';
-  pickables.push(carInst);
-  (groups['Floor_1PP'] || scene).add(carInst);
+  // AMG GT 63 loaded after buildFurnishing() initializes brandedLoader
+  // Roborock in the living room
   roborockObj = buildRobot();
   roborockObj.position.set(5.1, 0.015, -7.8);
   roborockObj.userData.dev = 'roborock';
@@ -612,15 +909,35 @@ async function populateAssets() {
   // Real CC0 Poly Haven furniture + procedural millwork (merged), then the LiDAR tech rooms
   loaderSub.textContent = 'Furnishing rooms…';
   const furn = await buildFurnishing({
-    gltfLoader, scene, floors: { Floor_1NP: groups.Floor_1NP, Floor_2NP: groups.Floor_2NP, Floor_1PP: groups.Floor_1PP },
+    gltfLoader, scene, floors: { Floor_1NP: groups.Floor_1NP, Floor_2NP: groups.Floor_2NP, Floor_1PP: groups.Floor_1PP, Group_GreenRoof: groups.Group_GreenRoof },
     registerWarm: (mat) => emissiveMats.warm.push(mat),
+    registerScreen: (mat) => emissiveMats.screen.push(mat),
   });
   furnRefs = furn.refs;
   furn.pickables.forEach((p) => pickables.push(p));
   glowRefs = furnRefs.glows;
+  // Silver Mercedes-AMG GT 63 4MATIC+ parked on the OPEN concrete-paver bay left of the garage (nose north / outward, wheels flush on Y -2.70)
+  loadBrandedGLB('./models/branded/amg_gt63.glb', scene, {
+    x: 5.5, y: -2.70, z: 11.5, rotY: 0, targetSize: 4.71, floorTag: 'exterior', dev: 'ev', pickables,
+  });
+  // flush paver driveway + guest bay + walkway (above the carved lawn, always visible incl. the basement view)
+  const driveway = buildDriveway((mat) => emissiveMats.warm.push(mat));
+  scene.add(driveway);
+  // articulated 5-panel CAME sectional door on its L-curve track (clipped with the 1PP north wall in cutaway views)
+  garageDoor = buildGarageDoor();
+  (groups.Floor_1PP || scene).add(garageDoor.group);
+  pickables.push(garageDoor.group);
+  if (cutaway) { garageDoor.panels.forEach((p) => cutaway.adopt(p, '1pp', 'N')); cutaway.adopt(garageDoor.tracks, '1pp', 'N'); }
+  garageDoor.setOpen(garageDoorOpenFrac);
   const tech = buildTechRooms(groups.Floor_1PP || scene);
   techRefs = tech.refs;
   tech.pickables.forEach((p) => pickables.push(p));
+  // 1PP luxury spa + cedar Finnish sauna (clickable cabin -> device 'sauna')
+  const spa = await buildSpaSauna(groups.Floor_1PP || scene, { registerWarm: (mat) => emissiveMats.warm.push(mat), pickables });
+  spaRefs = spa.refs;
+  // Wallachian meadow, rolling Valašsko hills + spruce ridges (all GPU-instanced; wind sway is a shared vertex-shader uniform)
+  meadowGroup = buildMeadow(); scene.add(meadowGroup);
+  hillsGroup = buildHills(); scene.add(hillsGroup);
 
   // cache everything the render loop needs (no traverse in animate)
   sceneReady = true;
@@ -638,10 +955,9 @@ scene.add(basementGround);
 
 // pickable villa meshes by node name -> device id
 function nameDev(name, pt) {
-  if (name === '1PP_WG_N_door' || name === '1PP_WG_N_slats') return 'garageDoor';
   if (name.startsWith('POOL_Water') || name.startsWith('POOL_LED') || name.startsWith('POOL_Enclosure')) return 'pool';
   if (name.startsWith('GREENROOF_Jacuzzi')) return 'jacuzzi';
-  if (name === '1NP_Fireplace_Wall') return pt && pt.y > 0.95 ? 'tv' : 'fireplace';
+  if (name === '1NP_Fireplace_Wall' || name === '1NP_Fireplace_Body') return 'fireplace';
   if (name.startsWith('SOLAR_')) return 'panel';
   if (name.startsWith('1PP_Entrance_Door')) return 'entrance';
   if (name.startsWith('TERRAIN_Bollard')) return 'bollards';
@@ -654,8 +970,7 @@ gltfLoader.load(
     villaRoot = gltf.scene;
     villaRoot.traverse((obj) => {
       if (obj.name && (obj.name.startsWith('Floor_') || obj.name.startsWith('Group_'))) groups[obj.name] = obj;
-      if (obj.name === 'TERRAIN_Lawn') lawnMesh = obj;
-      if (obj.name === '1PP_WG_N_door' || obj.name === '1PP_WG_N_slats') garageDoorMeshes.push({ obj, baseY: obj.position.y });
+      if (obj.name === 'TERRAIN_Lawn') { lawnMesh = obj; prepareLawn(obj); }
       if (obj.name === 'POOL_Enclosure_Polycarbonate' || obj.name === 'POOL_Enclosure_Ribs') poolEnclosure.push(obj);
       if (obj.isMesh) {
         const isGlass = obj.name.includes('Glass') || obj.name.includes('Water') || obj.name.includes('Polycarbonate');
@@ -663,10 +978,18 @@ gltfLoader.load(
         obj.receiveShadow = true;
         if (Array.isArray(obj.material)) obj.material.forEach(upgradeMaterial);
         else upgradeMaterial(obj.material);
+        const mn = Array.isArray(obj.material) ? '' : (obj.material && obj.material.name);
+        if (mn === 'Mat_Oak_Floor') ensureWorldUV(obj, 1 / 2.4);
+        else if (mn === 'Mat_Tile_Light') ensureWorldUV(obj, 1 / 1.2);
+        if (HIDDEN_MATERIALS.has(mn)) { obj.visible = false; obj.layers.set(31); }   // old baked-in TV screen / fire glow
       }
     });
-    // replace placeholders by the detailed LiDAR-based equipment
-    HIDE_NODES.forEach((n) => { const o = villaRoot.getObjectByName(n); if (o) o.visible = false; });
+    // hide every legacy furniture / equipment / driveway placeholder and exclude it from raycasting (layer 31 is never rendered or picked)
+    HIDDEN_GLB_NODES.forEach((n) => {
+      const o = villaRoot.getObjectByName(n);
+      if (!o) { console.warn('HIDDEN_GLB_NODES: node not found', n); return; }
+      o.traverse((c) => { c.visible = false; c.layers.set(31); });
+    });
     scene.add(villaRoot);
     villaRoot.updateMatrixWorld(true);
     // pool enclosure slides along its tracks (scale about the parked end)
@@ -749,7 +1072,7 @@ function pick(e, full) {
   setNdc(e);
   const ph = firstValid(raycaster.intersectObjects(pickables, true));
   let villaHit = null;
-  if (villaRoot && (full || ph)) villaHit = firstValid(raycaster.intersectObject(villaRoot, true));
+  if (villaRoot && full) villaHit = firstValid(raycaster.intersectObject(villaRoot, true));   // shell is only raycast on click, never on hover
   if (ph && (!villaHit || ph.distance <= villaHit.distance + 0.02)) {
     const o = devOf(ph.object);
     if (o) return { dev: o.userData.dev, obj: o };
@@ -767,7 +1090,7 @@ function hideHover() { if (hoverObj) { hoverObj = null; hoverBox.visible = false
 canvas.addEventListener('pointermove', (e) => {
   if (dragging || !sceneReady) return;
   const t = performance.now();
-  if (t - lastMoveT < 50) return; // throttle
+  if (t - lastMoveT < 120) return; // hover is throttled to >= 120 ms and only tests the compact pickables[] list
   lastMoveT = t;
   const r = pick(e, false);
   const obj = r && r.obj && r.obj.isObject3D && r.obj.userData.dev ? r.obj : null;
@@ -871,26 +1194,26 @@ function buildDrawerGrids() {
 function updateUIState() {
   const counted = DEVICES.filter((d) => d.cat !== 'tech');
   const onCount = counted.filter((d) => d.on && circuitOn(d)).length;
-  document.getElementById('active-count').textContent = `${onCount} of ${counted.length} on`;
+  hudSet(document.getElementById('active-count'), `${onCount} of ${counted.length} on`);
   document.getElementById('qa-garage').classList.toggle('active', devMap.garageDoor.on);
   document.getElementById('qa-roborock').classList.toggle('active', devMap.roborock.on);
   document.getElementById('qa-tv').classList.toggle('active', devMap.tv.on);
   document.getElementById('qa-pool').classList.toggle('active', devMap.pool.on);
   document.getElementById('qa-alllights').classList.toggle('active', DEVICES.some((d) => d.cat === 'light' && d.on));
   const loadEl = document.getElementById('load-kw');
-  if (loadEl) loadEl.textContent = cardUI.totalKw().toFixed(1) + ' kW';
+  hudSet(loadEl, cardUI.totalKw().toFixed(1) + ' kW');
   if (!drawerEl.classList.contains('hidden') || !buildDrawerGrids.done) { buildDrawerGrids(); buildDrawerGrids.done = true; }
 }
 
 const TECH_ITEMS = [
   ['heatpump', 'IVT Tepelné čerpadlo'], ['buffer', 'Akumulační nádrž'], ['boiler', 'Dražice zásobník TUV'], ['panel', 'Rozvaděč + FVE'],
-  ['valve', 'Hlavní uzávěr vody'], ['manifold', 'Podlahové topení'], ['poolTech', 'Bazénová technika'], ['router', 'Router & síť'], ['ev', 'EV wallbox'],
+  ['sauna', 'Harvia Sauna & Spa'], ['valve', 'Hlavní uzávěr vody'], ['manifold', 'Podlahové topení'], ['poolTech', 'Bazénová technika'], ['router', 'Router & síť'], ['ev', 'EV wallbox'],
 ];
 const techGrid = document.getElementById('tech-grid');
 TECH_ITEMS.forEach(([id, label]) => {
   const b = document.createElement('button');
   b.className = 'cam-chip'; b.textContent = label;
-  b.addEventListener('click', () => { setView(id === 'poolTech' || id === 'ev' ? (id === 'ev' ? '1pp' : 'tech') : 'tech'); openDevice(id, 20, 200); });
+  b.addEventListener('click', () => { setView(id === 'sauna' ? 'spa' : id === 'ev' ? 'entrance' : 'tech'); openDevice(id, 20, 200); });
   techGrid.appendChild(b);
 });
 
@@ -961,14 +1284,18 @@ function tick(now) {
   if (controls.update()) keepGoing = true;
   if (cutaway && cutaway.update(camera, controls)) { keepGoing = true; markShadowDirty(); }
 
-  // CAME garage door
+  // CAME sectional garage door: constant-speed travel (3.4 s), eased into the articulated L-curve by garageDoor.setOpen
   const tOpen = devMap.garageDoor.on ? 1 : 0;
-  if (Math.abs(garageDoorOpenFrac - tOpen) > 0.004) {
+  if (garageDoorOpenFrac !== tOpen) {
+    const dt = garageDoorT ? Math.min(0.25, (now - garageDoorT) / 1000) : 0.016;
+    garageDoorT = now;
+    const step = dt / 3.4;
+    garageDoorOpenFrac = Math.abs(tOpen - garageDoorOpenFrac) <= step ? tOpen : garageDoorOpenFrac + Math.sign(tOpen - garageDoorOpenFrac) * step;
+    SYS.garage.frac = garageDoorOpenFrac;
+    if (garageDoor) garageDoor.setOpen(garageDoorOpenFrac);
     markShadowDirty();
-    garageDoorOpenFrac += (tOpen - garageDoorOpenFrac) * 0.12;
-    for (let i = 0; i < garageDoorMeshes.length; i++) garageDoorMeshes[i].obj.position.y = garageDoorMeshes[i].baseY + garageDoorOpenFrac * 2.15;
     keepGoing = true;
-  }
+  } else garageDoorT = 0;
   // Pool cover: retractable enclosure slides over the water
   const tCover = SYS.pool.cover ? 1 : 0;
   if (Math.abs(poolCoverFrac - tCover) > 0.004) {
@@ -1009,6 +1336,31 @@ function tick(now) {
     } else furnRefs.jacuzziRing.visible = false;
   }
 
+  // Ambient motion (all GPU / material side - no DOM, no shadow-map updates): meadow wind, Tulikivi flame flicker, jacuzzi water, sauna steam
+  if (sceneReady) {
+    if (meadowGroup && meadowGroup.visible) { windUniform.value = (now * 0.001) % 3600; keepGoing = true; }
+    if (furnRefs) {
+      if (furnRefs.flame && furnRefs.flame.visible) {
+        const t = now * 0.001, kids = furnRefs.flame.children;
+        for (let i = 0; i < kids.length - 1; i++) {
+          const k = kids[i], ph = k.userData.ph, f = 0.82 + 0.28 * Math.sin(t * 9 + ph) + 0.16 * Math.sin(t * 17.3 + ph * 2.1);
+          k.scale.set(1 - (f - 1) * 0.35, f, 1 - (f - 1) * 0.35); k.position.y = k.userData.h * f / 2; k.rotation.z = Math.sin(t * 5 + ph) * 0.1;
+        }
+        roomLights.fireplace.intensity = fireBase * (0.88 + 0.14 * Math.sin(t * 11) + 0.08 * Math.sin(t * 23.7));
+        keepGoing = true;
+      }
+      if (furnRefs.jacWater && lightOn(devMap.jacuzzi)) {
+        const mp = furnRefs.jacWater.material.map; mp.offset.x = (now * 0.00006) % 1; mp.offset.y = (now * 0.00004) % 1;
+        keepGoing = true;
+      }
+    }
+    if (spaRefs && spaRefs.steam.visible) {
+      const t = now * 0.001, kids = spaRefs.steam.children;
+      for (let i = 0; i < kids.length; i++) { const f = (t * 0.25 + i * 0.25) % 1; kids[i].position.y = f * 0.7; kids[i].material.opacity = 0.32 * (1 - f); }
+      keepGoing = true;
+    }
+  }
+
   renderer.render(scene, camera);
 
   if (lastFrameT) { frameTimes[frameIdx] = now - lastFrameT; frameIdx = (frameIdx + 1) % frameTimes.length; if (frameCount < frameTimes.length) frameCount++; }
@@ -1033,8 +1385,12 @@ function getFPS() {
 
 // Automated verification hooks
 window.__villaDebug = {
+  getScene: () => scene,
+  THREE,
   getFPS,
   getDrawCalls: () => renderer.info.render.calls,
+  // P0 perf telemetry for the verification script: expect < 150 draw calls and a locked 60 FPS
+  getPerf: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
   setFloor: (f) => setView(f === 'exterior' || FLOOR_RULES[f] ? f : '1np', false),
   setScene: (m) => setMood(m),
   openDevice: (id) => openDevice(id),
@@ -1046,6 +1402,7 @@ window.__villaDebug = {
     scene.children.forEach((c) => { let n = 0; c.traverse((o) => { if (o.isMesh && visibleDeep(o)) n++; }); out[c.name || c.type] = n; });
     return out;
   },
+  probeGround: (x, z) => ({ lawnY: groundYAt(x, z, null), driveway: scene.getObjectByName('Driveway') ? scene.getObjectByName('Driveway').children.length : 0 }),
   getState: () => ({ floor: currentFloor, mood: currentMood, ready: sceneReady, lights: renderer.info.render.calls, pickables: pickables.length, card: cardUI.currentId() }),
 };
 // Back-compat for the older verification harness (web_verify/capture.mjs)
