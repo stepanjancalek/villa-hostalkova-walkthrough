@@ -273,3 +273,55 @@ html, body {
 }
 .live-btn:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
 .live-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* SmartBridge v2: TV Remote, Czech Ask Bar, Showtime & Router Stats */
+.devices-popover { width: 390px !important; max-width: calc(100vw - 28px); max-height: calc(100vh - 110px); overflow-y: auto; }
+.tv-ask-row { display: flex; gap: 5px; margin: 6px 0; }
+.tv-input {
+  flex: 1; min-width: 0;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px; padding: 6px 9px;
+  color: #fff; font-size: 11.5px; outline: none;
+}
+.tv-input:focus { border-color: rgba(108, 142, 255, 0.65); }
+.tv-input::placeholder { color: rgba(255, 255, 255, 0.42); }
+.live-btn.accent { background: rgba(108, 142, 255, 0.25); border-color: rgba(108, 142, 255, 0.5); color: #dbeafe; }
+.live-btn.accent:hover { background: rgba(108, 142, 255, 0.38); }
+.live-btn.fun { background: rgba(245, 179, 92, 0.22); border-color: rgba(245, 179, 92, 0.48); color: #fde68a; }
+.live-btn.fun:hover { background: rgba(245, 179, 92, 0.35); }
+.chip-row { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 7px; }
+.mini-chip {
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.8);
+  border-radius: 999px; padding: 3px 8px;
+  font-size: 10.5px; cursor: pointer; transition: all 0.15s ease;
+}
+.mini-chip:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.dpad-wrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 7px 0; }
+.dpad-grid {
+  display: grid; grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(3, 26px);
+  gap: 3px;
+}
+.dpad-grid .live-btn { padding: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; }
+.pin-box {
+  background: rgba(251, 191, 36, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 9px; padding: 7px 8px; margin: 6px 0;
+}
+.pin-box-label { font-size: 10.5px; color: #fde68a; margin-bottom: 5px; }
+.net-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin: 6px 0; }
+.net-stat {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px; padding: 5px 7px;
+}
+.net-stat-k { font-size: 9.5px; color: rgba(255, 255, 255, 0.5); text-transform: uppercase; letter-spacing: 0.04em; }
+.net-stat-v { font-size: 12px; font-weight: 600; color: #fff; font-variant-numeric: tabular-nums; margin-top: 1px; }
+.presence-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.presence-pill {
+  font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
+  background: rgba(74, 222, 128, 0.13); border: 1px solid rgba(74, 222, 128, 0.28);
+  color: #bbf7d0;
+}
