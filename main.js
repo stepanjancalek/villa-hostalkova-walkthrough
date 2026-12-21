@@ -1038,7 +1038,7 @@ function renderBridgeUI() {
       : `${rr.ip || '10.0.0.104'} (${rr.hostname || 'roborock-vacuum-a294.home'}) · Protocol ${rr.protocol || 'L01'} TCP 58867 · Needs Roborock 6-digit email code`;
     card.innerHTML = `
       <div class="live-card-head">
-        <span class="live-card-title">Roborock Vacuum (a294)</span>
+        <span class="live-card-title">${rr.name || 'Roborock Vacuum'}</span>
         <span class="live-card-badge ${badgeCls}">${badgeTxt}</span>
       </div>
       <div class="live-card-meta">${meta}</div>
@@ -1074,7 +1074,7 @@ async function pollBridge() {
     bridgeState.tv = data.tv || null;
     bridgeState.roborock = data.roborock || null;
     if (data.tv?.name) devMap.tv.name = data.tv.name;
-    if (data.roborock?.discovered) devMap.roborock.name = 'Roborock a294';
+    if (data.roborock?.name) devMap.roborock.name = data.roborock.name;
     renderBridgeUI();
   } catch {
     if (bridgeState.connected) {
