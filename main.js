@@ -2,19 +2,29 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js';
+import { showToast } from './ui.js';
+import { bridgeState, sendBridgeCommand, pollBridge, initBridge, renderBridgeUI } from './bridge.js';
+import { DEVICES, devMap, SYS, circuitOn, lightOn, kelvinToHex, createCardUI } from './devices.js';
+import { createCutaway } from './cutaway.js';
+import { buildTechRooms } from './tech_room.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildFurnishing, buildCar, buildRobot, HIDE_NODES } from './furnishing.js';
 
 // ============================================================
 // 1. RENDERER, SCENE, CAMERA & CONTROLS (Andon-grade pipeline)
 // ============================================================
 const canvas = document.getElementById('scene-canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = 1.15;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.localClippingEnabled = true; // dynamic cutaway walls
+renderer.shadowMap.autoUpdate = false; // shadow map is re-rendered only when something that casts shadows changes
+const markShadowDirty = () => { renderer.shadowMap.needsUpdate = true; };
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x090e0b);
@@ -152,7 +162,7 @@ extendedMeadow.receiveShadow = true;
 scene.add(extendedMeadow);
 
 // ============================================================
-// 3. LIGHTING RIG (Hemisphere + Sun/Moon + Shadow-Casting Warm Rooms)
+// 3. LIGHTING RIG — ONE shadow-casting sun, everything else is shadow-free
 // ============================================================
 const hemiLight = new THREE.HemisphereLight(0x4c638a, 0x161b12, 0.34);
 scene.add(hemiLight);
@@ -160,136 +170,87 @@ scene.add(hemiLight);
 const sunLight = new THREE.DirectionalLight(0x9ab4e8, 0.72);
 sunLight.position.set(26, 30, -18);
 sunLight.castShadow = true;
-sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.mapSize.set(1024, 1024);
 sunLight.shadow.camera.near = 2;
 sunLight.shadow.camera.far = 100;
-const sd = 26;
+const sd = 22;
 sunLight.shadow.camera.left = -sd;
 sunLight.shadow.camera.right = sd;
 sunLight.shadow.camera.top = sd;
 sunLight.shadow.camera.bottom = -sd;
-sunLight.shadow.bias = -0.00045;
-sunLight.shadow.normalBias = 0.025;
-sunLight.shadow.radius = 3.5;
-scene.add(sunLight);
+sunLight.shadow.bias = -0.0006;
+sunLight.shadow.normalBias = 0.03;
+sunLight.target.position.set(8, 0, -6);
+scene.add(sunLight, sunLight.target);
 
-function makeRoomLight(color, dist, pos, castShadow = false) {
+function makeRoomLight(color, dist, pos) {
   const l = new THREE.PointLight(color, 0, dist, 1.75);
   l.position.set(...pos);
-  if (castShadow) {
-    l.castShadow = true;
-    l.shadow.mapSize.set(512, 512);
-    l.shadow.bias = -0.0025;
-    l.shadow.normalBias = 0.045;
-    l.shadow.radius = 3.5;
-    l.shadow.camera.near = 0.15;
-    l.shadow.camera.far = dist;
-  }
+  l.castShadow = false; // shadow-casting point lights = 6 extra scene passes each. Never.
   scene.add(l);
   return l;
 }
-
 // glTF Y-up coordinates: x = Blender X, y = Blender Z, z = -Blender Y
 const roomLights = {
-  living:     makeRoomLight(0xffb563, 12.5, [3.5, 2.15, -8.8], true),
-  dining:     makeRoomLight(0xffb86b, 11.0, [9.6, 2.15, -6.0], true),
-  kitchen:    makeRoomLight(0xffc982, 10.5, [9.2, 2.10, -2.6], true),
-  guest:      makeRoomLight(0xffae5e,  9.0, [1.6, 2.05, -3.2], true),
-  master:     makeRoomLight(0xffb86b, 12.0, [9.5, 5.10, -6.6], true),
-  study:      makeRoomLight(0xffc478, 10.0, [5.4, 5.05, -9.6], true),
-  fireplace:  makeRoomLight(0xff6b22,  7.5, [6.3, 0.78, -10.35], false),
-  tv:         makeRoomLight(0x5b9cff,  5.5, [6.1, 1.65, -10.35], false),
-  bath2np:    makeRoomLight(0xffd9aa,  8.5, [1.6, 5.00, -3.6], false),
-  bedroom202: makeRoomLight(0xffb060,  8.5, [1.6, 5.00, -8.5], false),
-  garage:     makeRoomLight(0xffe0b2, 11.5, [12.6, -0.75, 3.0], false),
-  entrance:   makeRoomLight(0xffb463,  9.0, [8.4, -0.60, 3.2], false),
-  pool:       makeRoomLight(0x2cd8ff, 14.0, [16.0, 0.45, -13.2], false),
-  jacuzzi:    makeRoomLight(0x42e8ff,  8.5, [14.1, 0.75, -2.1], false),
+  living:     makeRoomLight(0xffb563, 12.5, [3.5, 2.15, -8.8]),
+  dining:     makeRoomLight(0xffb86b, 11.0, [9.6, 2.15, -6.0]),
+  kitchen:    makeRoomLight(0xffc982, 10.5, [9.2, 2.10, -2.6]),
+  guest:      makeRoomLight(0xffae5e,  9.0, [1.6, 2.05, -3.2]),
+  master:     makeRoomLight(0xffb86b, 12.0, [9.5, 5.10, -6.6]),
+  study:      makeRoomLight(0xffc478, 10.0, [5.4, 5.05, -9.6]),
+  bath2np:    makeRoomLight(0xffd9aa,  8.5, [1.6, 5.00, -3.6]),
+  bedroom2:   makeRoomLight(0xffb060,  8.5, [1.6, 5.00, -8.5]),
+  fireplace:  makeRoomLight(0xff6b22,  7.5, [6.3, 0.78, -10.35]),
+  garage:     makeRoomLight(0xffe0b2, 11.5, [12.6, -0.75, 3.0]),
+  entrance:   makeRoomLight(0xffb463,  9.0, [8.4, -0.60, -3.0]),
+  tech:       makeRoomLight(0xd5e6ff,  8.0, [13.5, -0.9, -5.3]),
+  pool:       makeRoomLight(0x2cd8ff, 14.0, [16.0, 0.45, -13.2]),
+  jacuzzi:    makeRoomLight(0x42e8ff,  8.5, [14.1, 0.75, -2.1]),
 };
-
-// Warm Garden Bollard Light Pools along walkway, boulder lawn & sandstone patio
 const bollardLights = [
-  makeRoomLight(0xffaa52, 8.0, [7.35, -1.6, 5.5], false),
-  makeRoomLight(0xffaa52, 8.0, [3.2, -1.0, 2.2], false),
-  makeRoomLight(0xffaa52, 8.5, [4.5, 0.85, -14.2], false),
-  makeRoomLight(0xffaa52, 8.5, [11.5, 0.85, -14.2], false),
-  makeRoomLight(0xffaa52, 8.0, [13.5, 0.85, -10.5], false),
-  makeRoomLight(0xffb463, 10.0, [-3.5, 1.6, -7.5], false),
-  makeRoomLight(0xffb463, 10.0, [20.5, 1.4, -5.5], false),
+  makeRoomLight(0xffaa52, 10.0, [6.5, -1.0, 4.5]),
+  makeRoomLight(0xffaa52, 12.0, [8.0, 0.85, -14.2]),
 ];
+const POOL_COL = new THREE.Color(0x2cd8ff), JAC_COL = new THREE.Color(0x42e8ff);
 
 // ============================================================
-// 4. SMART-HOME DEVICE STATE & MOOD PRESETS
+// 4. MOODS / SCENES  (Morning · Day · Evening · Movie · Away)
 // ============================================================
-const DEVICES = [
-  { id: 'living',     name: 'Living Room',     cat: 'light',  on: true,  base: 22 },
-  { id: 'dining',     name: 'Dining Pendant',  cat: 'light',  on: true,  base: 18 },
-  { id: 'kitchen',    name: 'Kitchen & LEDs',  cat: 'light',  on: true,  base: 18 },
-  { id: 'guest',      name: 'Guest Bedroom',   cat: 'light',  on: true,  base: 14 },
-  { id: 'fireplace',  name: 'Fireplace',       cat: 'light',  on: true,  base: 13 },
-  { id: 'master',     name: 'Master Suite',    cat: 'light',  on: true,  base: 20 },
-  { id: 'study',      name: '2NP Study',       cat: 'light',  on: true,  base: 15 },
-  { id: 'bath2np',    name: '2NP Bathroom',    cat: 'light',  on: true,  base: 9  },
-  { id: 'garage',     name: 'Garage & EV',     cat: 'light',  on: true,  base: 11 },
-  { id: 'bollards',   name: 'Garden Bollards', cat: 'light',  on: true,  base: 6.5 },
-  { id: 'pool',       name: 'Symfonie Pool',   cat: 'device', on: true,  base: 14, cyan: true },
-  { id: 'jacuzzi',    name: 'Green Roof Spa',  cat: 'device', on: true,  base: 9,  cyan: true },
-  { id: 'garageDoor', name: 'CAME Garage',     cat: 'device', on: false, cyan: true },
-  { id: 'roborock',   name: 'Roborock S8',     cat: 'device', on: false, cyan: true },
-  { id: 'tv',         name: 'LG OLED TV',      cat: 'device', on: false, base: 5.5, cyan: true },
-];
-const devMap = Object.fromEntries(DEVICES.map(d => [d.id, d]));
-
 const MOODS = {
   evening: {
-    bg: 0x0b120e, top: 0x070d17, horizon: 0x121d18, ground: 0x090e0b,
-    fog: 0x0b120e, fogDens: 0.0145,
-    sunPos: [26, 28, -18], sunCol: 0x9bb8eb, sunInt: 1.05,
-    hemiSky: 0x6280ad, hemiGnd: 0x242e1d, hemiInt: 0.54,
-    exposure: 1.24, envInt: 0.72, grassTint: 0x768f59,
-    intMult: 1.48, poolMult: 1.35, bollardMult: 1.45, emWarm: 4.4, emPool: 4.8,
-    solarKw: '0.4 kW', batSoc: '88%',
-    overrides: { living: true, dining: true, kitchen: true, guest: true, fireplace: true, master: true, study: true, bath2np: true, bollards: true, pool: true, jacuzzi: true, tv: false },
-  },
-  reading: {
-    bg: 0x0c0e0c, top: 0x0b111c, horizon: 0x191d1a, ground: 0x090c0a,
-    fog: 0x0c0e0c, fogDens: 0.0175,
-    sunPos: [28, 18, -14], sunCol: 0xffc78a, sunInt: 0.62,
-    hemiSky: 0x62728a, hemiGnd: 0x1f1c16, hemiInt: 0.38,
-    exposure: 1.22, envInt: 0.65, grassTint: 0x5e7048,
-    intMult: 1.35, poolMult: 0.9, bollardMult: 1.0, emWarm: 4.2, emPool: 3.2,
-    solarKw: '1.2 kW', batSoc: '91%',
-    overrides: { living: true, dining: false, kitchen: false, guest: true, fireplace: true, master: true, study: true, bath2np: false, bollards: true, pool: true, jacuzzi: true, tv: false },
-  },
-  work: {
-    bg: 0x131a1f, top: 0x203a61, horizon: 0x4b6378, ground: 0x1a2119,
-    fog: 0x1a242b, fogDens: 0.011,
-    sunPos: [24, 34, -22], sunCol: 0xfff5e4, sunInt: 1.85,
-    hemiSky: 0x9ec0e8, hemiGnd: 0x3b4532, hemiInt: 0.68,
-    exposure: 1.08, envInt: 0.85, grassTint: 0x6d8252,
-    intMult: 0.85, poolMult: 0.55, bollardMult: 0.35, emWarm: 2.2, emPool: 1.8,
-    solarKw: '5.8 kW', batSoc: '96%',
-    overrides: { living: true, dining: true, kitchen: true, guest: false, fireplace: false, master: false, study: true, bath2np: true, bollards: false, pool: false, jacuzzi: false, tv: false },
+    bg: 0x0b120e, top: 0x070d17, horizon: 0x121d18, ground: 0x090e0b, fog: 0x0b120e, fogDens: 0.0145,
+    sunPos: [26, 28, -18], sunCol: 0x9bb8eb, sunInt: 1.05, hemiSky: 0x6280ad, hemiGnd: 0x242e1d, hemiInt: 0.54,
+    exposure: 1.24, envInt: 0.72, grassTint: 0x768f59, intMult: 1.48, poolMult: 1.35, bollardMult: 1.45, emWarm: 4.4, emPool: 4.8,
+    solarKw: 0.4, batSoc: 88, kelvin: 2700, bright: 1,
+    overrides: { living: true, dining: true, kitchen: true, guest: true, fireplace: true, master: true, bedroom2: true, study: true, bath2np: true, entrance: true, tech: true, garage: true, bollards: true, pool: true, jacuzzi: true, tv: false },
   },
   movie: {
-    bg: 0x05070a, top: 0x03050a, horizon: 0x080d14, ground: 0x050706,
-    fog: 0x05070a, fogDens: 0.021,
-    sunPos: [-18, 22, 16], sunCol: 0x5c7ab8, sunInt: 0.35,
-    hemiSky: 0x2d3f63, hemiGnd: 0x0f120d, hemiInt: 0.22,
-    exposure: 1.15, envInt: 0.42, grassTint: 0x455635,
-    intMult: 0.65, poolMult: 1.35, bollardMult: 0.9, emWarm: 2.2, emPool: 4.8,
-    solarKw: '0.0 kW', batSoc: '82%',
-    overrides: { living: false, dining: false, kitchen: false, guest: false, fireplace: true, master: false, study: false, bath2np: false, bollards: true, pool: true, jacuzzi: true, tv: true },
+    bg: 0x05070a, top: 0x03050a, horizon: 0x080d14, ground: 0x050706, fog: 0x05070a, fogDens: 0.021,
+    sunPos: [-18, 22, 16], sunCol: 0x5c7ab8, sunInt: 0.35, hemiSky: 0x2d3f63, hemiGnd: 0x0f120d, hemiInt: 0.22,
+    exposure: 1.15, envInt: 0.42, grassTint: 0x455635, intMult: 0.65, poolMult: 1.35, bollardMult: 0.9, emWarm: 2.2, emPool: 4.8,
+    solarKw: 0.0, batSoc: 82, kelvin: 2200, bright: 0.7,
+    overrides: { living: false, dining: false, kitchen: false, guest: false, fireplace: true, master: false, bedroom2: false, study: false, bath2np: false, entrance: false, tech: true, garage: false, bollards: true, pool: true, jacuzzi: true, tv: true },
+  },
+  day: {
+    bg: 0x131a1f, top: 0x203a61, horizon: 0x4b6378, ground: 0x1a2119, fog: 0x1a242b, fogDens: 0.011,
+    sunPos: [24, 34, -22], sunCol: 0xfff5e4, sunInt: 1.85, hemiSky: 0x9ec0e8, hemiGnd: 0x3b4532, hemiInt: 0.68,
+    exposure: 1.08, envInt: 0.85, grassTint: 0x6d8252, intMult: 0.85, poolMult: 0.55, bollardMult: 0.35, emWarm: 2.2, emPool: 1.8,
+    solarKw: 5.8, batSoc: 96, kelvin: 4500, bright: 1,
+    overrides: { living: true, dining: true, kitchen: true, guest: false, fireplace: false, master: false, bedroom2: false, study: true, bath2np: true, entrance: true, tech: true, garage: false, bollards: false, pool: false, jacuzzi: false, tv: false },
   },
   morning: {
-    bg: 0x25394f, top: 0x4580c7, horizon: 0xe6d4be, ground: 0x3f5238,
-    fog: 0x99b1c2, fogDens: 0.0072,
-    sunPos: [-26, 22, -22], sunCol: 0xffe2b5, sunInt: 2.45,
-    hemiSky: 0xcfe4ff, hemiGnd: 0x4a593d, hemiInt: 0.85,
-    exposure: 1.05, envInt: 0.95, grassTint: 0x778c58,
-    intMult: 0.28, poolMult: 0.35, bollardMult: 0.0, emWarm: 0.8, emPool: 1.2,
-    solarKw: '6.4 kW', batSoc: '79%',
-    overrides: { living: false, dining: false, kitchen: true, guest: false, fireplace: false, master: false, study: false, bath2np: false, bollards: false, pool: false, jacuzzi: false, tv: false },
+    bg: 0x25394f, top: 0x4580c7, horizon: 0xe6d4be, ground: 0x3f5238, fog: 0x99b1c2, fogDens: 0.0072,
+    sunPos: [-26, 22, -22], sunCol: 0xffe2b5, sunInt: 2.45, hemiSky: 0xcfe4ff, hemiGnd: 0x4a593d, hemiInt: 0.85,
+    exposure: 1.05, envInt: 0.95, grassTint: 0x778c58, intMult: 0.28, poolMult: 0.35, bollardMult: 0.0, emWarm: 0.8, emPool: 1.2,
+    solarKw: 6.4, batSoc: 79, kelvin: 3500, bright: 1,
+    overrides: { living: false, dining: false, kitchen: true, guest: false, fireplace: false, master: false, bedroom2: false, study: false, bath2np: false, entrance: false, tech: true, garage: false, bollards: false, pool: false, jacuzzi: false, tv: false },
+  },
+  away: {
+    bg: 0x070a0d, top: 0x04070d, horizon: 0x0b1115, ground: 0x050706, fog: 0x070a0d, fogDens: 0.0175,
+    sunPos: [-22, 24, 18], sunCol: 0x4f6aa0, sunInt: 0.45, hemiSky: 0x33466b, hemiGnd: 0x10140e, hemiInt: 0.28,
+    exposure: 1.18, envInt: 0.45, grassTint: 0x4a5c38, intMult: 1.0, poolMult: 0.6, bollardMult: 0.8, emWarm: 0.4, emPool: 1.0,
+    solarKw: 0.2, batSoc: 91, kelvin: 2700, bright: 0.5,
+    overrides: { living: false, dining: false, kitchen: false, guest: false, fireplace: false, master: false, bedroom2: false, study: false, bath2np: false, entrance: true, tech: false, garage: false, bollards: true, pool: false, jacuzzi: false, tv: false, garageDoor: false, roborock: false },
   },
 };
 
@@ -301,18 +262,30 @@ let garageDoorMeshes = [];
 let garageDoorOpenFrac = 0;
 let roborockObj = null;
 let roborockPhase = 0;
+let glowRefs = {};
+let furnRefs = null, techRefs = null;
+let cutaway = null;
+let poolEnclosure = [];
+let poolCoverFrac = 0;
+let valveFrac = 0;
+let lawnMesh = null, lawnMaterial = null, villaRoot = null, landGroup = null;
+let sceneReady = false;
+const pickables = [];        // Object3D (or Groups) carrying userData.dev
+let basementGround = null;
 
 // ============================================================
-// 5. CAMERA PRESETS & SMOOTH TRANSITIONS
+// 5. CAMERA PRESETS, FLOOR SELECTION & SMOOTH TRANSITIONS
 // ============================================================
+// Cameras sit on the SW side (+X, -Z): W & S walls face the camera -> stubs; N & E walls stay full height.
 const CAM_VIEWS = {
-  cutaway1np: { pos: [28.2, 21.2, -27.2], tgt: [8.2, 0.8, -7.2],  floor: '1np' },
-  cutaway2np: { pos: [25.5, 20.5, -24.5], tgt: [7.4, 3.6, -6.8],  floor: '2np' },
-  cutaway1pp: { pos: [25.0, 15.0,  16.5], tgt: [10.0, -1.6, 1.5], floor: '1pp' },
-  exterior:   { pos: [30.0, 15.2, -27.0], tgt: [9.0, 2.0, -7.5],  floor: 'exterior' },
-  entrance:   { pos: [21.5, 10.5,  19.5], tgt: [8.5, 0.2,  1.2],  floor: 'exterior' },
+  exterior:   { pos: [30.0, 15.2, -27.0], tgt: [9.0, 2.0, -7.5],   floor: 'exterior' },
+  '2np':      { pos: [25.5, 20.5, -24.5], tgt: [7.4, 3.6, -6.8],   floor: '2np' },
+  '1np':      { pos: [28.2, 21.2, -27.2], tgt: [8.2, 0.8, -7.2],   floor: '1np' },
+  '1pp':      { pos: [27.0, 15.5, -21.0], tgt: [11.0, -2.2, -3.5], floor: '1pp' },
+  tech:       { pos: [19.8,  8.6, -12.6], tgt: [13.4, -2.2, -5.7], floor: '1pp' },
   pool:       { pos: [26.0, 10.5, -23.5], tgt: [15.5, 0.4, -12.8], floor: 'exterior' },
-  greenroof:  { pos: [25.0,  9.5,  -4.5], tgt: [13.5, 1.2, -4.5], floor: 'exterior' },
+  entrance:   { pos: [21.5, 10.5,  19.5], tgt: [8.5, 0.2,  1.2],   floor: 'exterior' },
+  greenroof:  { pos: [25.0,  9.5,  -4.5], tgt: [13.5, 1.2, -4.5],  floor: 'exterior' },
 };
 
 const FLOOR_RULES = {
@@ -323,41 +296,55 @@ const FLOOR_RULES = {
 };
 
 let camAnim = null;
-function flyTo(pos, tgt, dur = 750) {
+const _p1 = new THREE.Vector3(), _g1 = new THREE.Vector3();
+function flyTo(pos, tgt, dur = 800) {
   camAnim = {
     t0: performance.now(), dur,
-    p0: camera.position.clone(), p1: new THREE.Vector3(...pos),
-    g0: controls.target.clone(), g1: new THREE.Vector3(...tgt),
+    p0: camera.position.clone(), p1: _p1.set(...pos).clone(),
+    g0: controls.target.clone(), g1: _g1.set(...tgt).clone(),
   };
   requestRender();
 }
 
 function setFloor(floor, moveCam = true) {
   currentFloor = floor;
+  markShadowDirty();
   const rule = FLOOR_RULES[floor] || FLOOR_RULES.exterior;
-  Object.entries(groups).forEach(([name, obj]) => {
-    obj.visible = !rule.hide.includes(name);
-  });
-  document.querySelectorAll('#floor-bar .seg-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.floor === floor);
-  });
+  for (const name in groups) groups[name].visible = !rule.hide.includes(name);
+  const basement = floor === '1pp';
+  if (lawnMesh) lawnMesh.visible = !basement;
+  extendedMeadow.visible = !basement;
+  if (landGroup) landGroup.visible = !basement;
+  if (basementGround) basementGround.visible = basement;
+  if (cutaway) cutaway.setMode(floor);
+  document.querySelectorAll('#floor-bar .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.floor === floor));
   if (moveCam) {
-    const key = floor === 'exterior' ? 'exterior' : `cutaway${floor}`;
-    const v = CAM_VIEWS[key];
+    const v = CAM_VIEWS[floor];
     if (v) flyTo(v.pos, v.tgt);
   }
   requestRender();
 }
+function setView(key, animate = true) {
+  const v = CAM_VIEWS[key];
+  if (!v) return;
+  setFloor(v.floor, false);
+  document.querySelectorAll('.focus-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === key));
+  if (animate) flyTo(v.pos, v.tgt);
+  else { camAnim = null; camera.position.set(...v.pos); controls.target.set(...v.tgt); controls.update(); if (cutaway) cutaway.update(camera, controls, true); }
+  requestRender();
+}
 
+// ---- lighting application (cheap: ~16 lights, no allocations besides colour sets) --------------
+const _c = new THREE.Color();
 function applyLighting() {
   const m = MOODS[currentMood];
+  markShadowDirty();
   scene.background.setHex(m.bg);
   skyUniforms.uTop.value.setHex(m.top);
   skyUniforms.uHorizon.value.setHex(m.horizon);
   skyUniforms.uGround.value.setHex(m.ground);
   scene.fog.color.setHex(m.fog);
   scene.fog.density = m.fogDens;
-
   sunLight.position.set(...m.sunPos);
   sunLight.color.setHex(m.sunCol);
   sunLight.intensity = m.sunInt;
@@ -366,52 +353,67 @@ function applyLighting() {
   hemiLight.intensity = m.hemiInt;
   renderer.toneMappingExposure = m.exposure;
   scene.environmentIntensity = m.envInt;
-
   extendedMeadowMat.color.setHex(m.grassTint);
   if (lawnMaterial) lawnMaterial.color.setHex(m.grassTint);
 
+  let warmSum = 0, warmN = 0;
   for (const d of DEVICES) {
     const l = roomLights[d.id];
-    if (l && d.base) {
-      let mult = m.intMult;
-      if (d.id === 'pool' || d.id === 'jacuzzi') mult = m.poolMult;
-      if (d.id === 'tv') mult = 1.0;
-      l.intensity = d.on ? d.base * mult : 0;
+    if (!l) continue;
+    const on = lightOn(d);
+    let mult = m.intMult;
+    if (d.id === 'pool' || d.id === 'jacuzzi') mult = m.poolMult;
+    l.intensity = on ? d.base * d.bright * mult : 0;
+    if (d.cat === 'light') {
+      if (d.id !== 'fireplace') l.color.setHex(kelvinToHex(d.kelvin));
+      if (on) { warmSum += d.bright; warmN++; }
+    } else l.color.copy(d.id === 'pool' ? POOL_COL : JAC_COL);
+    const gl = glowRefs[d.id];
+    if (gl) for (const g of gl) {
+      g.mat.opacity = on ? Math.min(0.6, 0.34 * d.bright * Math.min(1.6, m.intMult + 0.3)) : 0;
+      if (d.cat === 'light' && d.id !== 'fireplace') g.mat.color.setHex(kelvinToHex(d.kelvin));
     }
   }
-  // Sync secondary 2NP bedroom & entrance lights with master / bollards
-  roomLights.bedroom202.intensity = devMap.master.on ? 9 * m.intMult : 0;
-  roomLights.entrance.intensity = devMap.bollards.on ? 10 * m.bollardMult : 0;
-  bollardLights.forEach(bl => {
-    bl.intensity = devMap.bollards.on ? devMap.bollards.base * m.bollardMult : 0;
-  });
-
-  const anyWarm = devMap.living.on || devMap.dining.on || devMap.kitchen.on || devMap.master.on || devMap.bollards.on;
-  emissiveMats.warm.forEach(mat => { mat.emissiveIntensity = anyWarm ? m.emWarm : 0.08; });
-  emissiveMats.fire.forEach(mat => { mat.emissiveIntensity = devMap.fireplace.on ? Math.max(1.6, m.emWarm * 1.4) : 0.0; });
-  emissiveMats.pool.forEach(mat => { mat.emissiveIntensity = devMap.pool.on ? m.emPool : 0.05; });
-  emissiveMats.jacuzzi.forEach(mat => { mat.emissiveIntensity = devMap.jacuzzi.on ? m.emPool : 0.05; });
-  emissiveMats.screen.forEach(mat => {
+  const bol = devMap.bollards;
+  const bolOn = lightOn(bol);
+  bollardLights.forEach((bl) => { bl.intensity = bolOn ? bol.base * bol.bright * m.bollardMult : 0; bl.color.setHex(kelvinToHex(bol.kelvin)); });
+  const warmFactor = warmN ? Math.min(1.3, warmSum / warmN) : 0;
+  emissiveMats.warm.forEach((mat) => { mat.emissiveIntensity = warmN || bolOn ? Math.max(0.5, m.emWarm * warmFactor) : 0.08; });
+  emissiveMats.fire.forEach((mat) => { mat.emissiveIntensity = lightOn(devMap.fireplace) ? Math.max(1.6, m.emWarm * 1.4) : 0.0; });
+  const poolOn = lightOn(devMap.pool), jacOn = lightOn(devMap.jacuzzi);
+  emissiveMats.pool.forEach((mat) => { mat.emissiveIntensity = poolOn ? m.emPool : 0.05; });
+  emissiveMats.jacuzzi.forEach((mat) => { mat.emissiveIntensity = jacOn ? m.emPool : 0.05; });
+  if (furnRefs && furnRefs.cyanMat) furnRefs.cyanMat.emissiveIntensity = poolOn || jacOn ? 3.5 : 0.1;
+  emissiveMats.screen.forEach((mat) => {
     mat.emissive.setHex(devMap.tv.on ? 0x3f7eff : 0x0b0e14);
     mat.emissiveIntensity = devMap.tv.on ? 2.8 : 0.15;
   });
-
-  document.getElementById('solar-kw').textContent = m.solarKw;
-  document.getElementById('bat-soc').textContent = m.batSoc;
+  if (techRefs) {
+    const sh = SYS.valve.open;
+    techRefs.valveLeverMat.emissive.setHex(sh ? 0x2fe36f : 0xff3030);
+    techRefs.hpDial.emissiveIntensity = devMap.heatpump.on ? 3 : 0.2;
+    techRefs.boilerLed.emissiveIntensity = SYS.boiler.boost ? 4 : 1.2;
+    techRefs.phLed.emissiveIntensity = techRefs.orpLed.emissiveIntensity = devMap.poolTech.on ? 3 : 0.2;
+    techRefs.dinLeds.forEach((mt, i) => { const c = ['1PP', '1NP', '2NP', 'Garden', 'Pool'][i]; mt.emissive.setHex(SYS.panel.circuits[c] ? 0x45e07a : 0xff4040); });
+  }
+  // energy readouts
+  const solar = Math.max(0, m.solarKw);
+  SYS.solar.kw = solar; SYS.solar.soc = m.batSoc;
+  const kwEl = document.getElementById('solar-kw'), socEl = document.getElementById('bat-soc');
+  if (kwEl) kwEl.textContent = solar.toFixed(1) + ' kW';
+  if (socEl) socEl.textContent = m.batSoc + '%';
   updateUIState();
   requestRender();
 }
 
 function setMood(mood) {
-  if (!MOODS[mood]) return;
+  const m = MOODS[mood];
+  if (!m) return;
   currentMood = mood;
-  const ov = MOODS[mood].overrides || {};
-  for (const [id, val] of Object.entries(ov)) {
-    if (devMap[id]) devMap[id].on = val;
-  }
-  document.querySelectorAll('#mood-bar .mood-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.mood === mood);
-  });
+  for (const [id, val] of Object.entries(m.overrides)) if (devMap[id]) devMap[id].on = val;
+  for (const d of DEVICES) if (d.cat === 'light') { d.kelvin = m.kelvin; d.bright = d.id === 'bollards' ? 1 : m.bright; }
+  if (mood === 'away') { SYS.pool.cover = true; SYS.ev.charging = false; SYS.jacuzzi.jets = false; }
+  document.querySelectorAll('#mood-bar .mood-btn').forEach((b) => b.classList.toggle('active', b.dataset.mood === mood));
   applyLighting();
 }
 
@@ -420,15 +422,8 @@ function setMood(mood) {
 // ============================================================
 const gltfLoader = new GLTFLoader();
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-
-let lawnMesh = null;
-let lawnMaterial = null;
-let villaRoot = null;
-let sceneReady = false;
-
 const loaderEl = document.getElementById('loader');
 const loaderSub = document.getElementById('loader-sub');
-
 function upgradeMaterial(mat) {
   if (!mat || !mat.isMeshStandardMaterial) return;
   const n = mat.name || '';
@@ -503,143 +498,165 @@ function upgradeMaterial(mat) {
 // Raycast helper to plant trees/shrubs cleanly onto TERRAIN_Lawn surface
 const downRay = new THREE.Raycaster();
 const downDir = new THREE.Vector3(0, -1, 0);
+const _o = new THREE.Vector3();
 function groundYAt(x, z, fallback = -0.3) {
   if (!lawnMesh) return fallback;
-  downRay.set(new THREE.Vector3(x, 22, z), downDir);
+  downRay.set(_o.set(x, 22, z), downDir);
   const hits = downRay.intersectObject(lawnMesh, false);
   return hits.length > 0 ? hits[0].point.y : fallback;
 }
 
 // ============================================================
-// 7. LANDSCAPING, TREES, SHRUBS, CAR & ROBOROCK (Safari-safe GLBs)
+// 7. LANDSCAPING, CAR & ROBOROCK (Safari-safe GLBs) + FURNISHING + TECH ROOMS
 // ============================================================
-async function populateAndonAssets() {
-  const landGroup = new THREE.Group();
+// Collapse a many-mesh GLB (car: 58 meshes, roborock: 120) into one mesh per material -> far fewer draw calls.
+function mergeByMaterial(root) {
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const buckets = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh || o.isSkinnedMesh || Array.isArray(o.material)) return;
+    const g = o.geometry.clone();
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+    for (const k of ['position', 'normal', 'uv']) {
+      const a = g.attributes[k];
+      if (a && !(a.array instanceof Float32Array)) { // quantised (meshopt) attributes -> Float32 so they can be merged
+        const f = new Float32Array(a.count * a.itemSize);
+        for (let i = 0; i < a.count; i++) for (let c = 0; c < a.itemSize; c++) f[i * a.itemSize + c] = [a.getX, a.getY, a.getZ, a.getW][c].call(a, i);
+        g.setAttribute(k, new THREE.BufferAttribute(f, a.itemSize));
+      }
+    }
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
+    const ng = g;
+    const key = o.material.uuid + (ng.index ? 'i' : 'n');
+    if (!buckets.has(key)) buckets.set(key, { mat: o.material, geos: [] });
+    buckets.get(key).geos.push(ng);
+  });
+  const out = new THREE.Group();
+  for (const { mat, geos } of buckets.values()) {
+    const merged = mergeGeometries(geos, false);
+    if (!merged) continue;
+    const m = new THREE.Mesh(merged, mat); m.castShadow = true; m.receiveShadow = true; out.add(m);
+  }
+  return out;
+}
+
+async function populateAssets() {
+  landGroup = new THREE.Group();
   landGroup.name = 'Group_Landscaping';
   scene.add(landGroup);
 
-  // Natural contoured landscaping: sculpted shrubs sit directly on the leafy_grass terrain (zero flat mulch boxes)
-
-  // Load sculpted GLBs in parallel
   const loadModel = (file) => new Promise((resolve) => {
     gltfLoader.load(`./models/${file}`, (g) => {
       g.scene.traverse((o) => {
         if (o.isMesh) {
           o.castShadow = true;
           o.receiveShadow = true;
-          if (o.material && o.material.isMeshStandardMaterial) {
-            o.material.envMapIntensity = 0.45;
-          }
+          if (o.material && o.material.isMeshStandardMaterial) o.material.envMapIntensity = 0.45;
         }
       });
       resolve(g.scene);
     }, undefined, () => resolve(null));
   });
 
-  const [olive, spread, leafy, fern, hosta, grass, bloom, car, robot] = await Promise.all([
-    loadModel('tree_olive.glb'),
-    loadModel('tree_spread.glb'),
-    loadModel('shrub_leafy.glb'),
-    loadModel('shrub_fern.glb'),
-    loadModel('shrub_hosta.glb'),
-    loadModel('shrub_grass.glb'),
-    loadModel('shrub_bloom.glb'),
-    loadModel('car.glb'),
-    loadModel('roborock.glb'),
+  const [olive, spread, leafy, fern, hosta, grass, bloom] = await Promise.all([
+    loadModel('tree_olive.glb'), loadModel('tree_spread.glb'), loadModel('shrub_leafy.glb'), loadModel('shrub_fern.glb'),
+    loadModel('shrub_hosta.glb'), loadModel('shrub_grass.glb'), loadModel('shrub_bloom.glb'),
   ]);
 
   function placeClone(proto, x, z, scale = 1, rotY = 0, yOff = -0.04, parent = landGroup) {
     if (!proto) return null;
     const c = proto.clone(true);
-    const gy = groundYAt(x, z, -0.4);
-    c.position.set(x, gy + yOff, z);
+    c.position.set(x, groundYAt(x, z, -0.4) + yOff, z);
     c.scale.setScalar(scale);
     c.rotation.y = rotY;
     parent.add(c);
     return c;
   }
-
-  // Multi-branch leafy trees framing the villa yard (carefully outside footprints & camera rays!)
   const trees = [
-    [olive,  -6.5,  -4.0, 1.35, 0.4],
-    [spread, -5.8, -14.8, 1.25, 1.8],
-    [olive,  -4.5,   6.8, 1.20, 2.5],
-    [spread,  1.2,  14.2, 1.15, 0.9],
-    [olive,  21.8,   4.5, 1.30, 1.2],
-    [spread, 22.8,  -6.8, 1.35, 3.1],
-    [olive,  22.5, -18.5, 1.25, 4.2],
-    [spread,  4.2, -20.8, 1.18, 2.1],
-    [olive,  -9.5, -10.5, 1.45, 5.0],
-    [spread, 19.5,  12.5, 1.22, 0.7],
+    [olive, -6.5, -4.0, 1.35, 0.4], [spread, -5.8, -14.8, 1.25, 1.8], [olive, -4.5, 6.8, 1.20, 2.5], [spread, 1.2, 14.2, 1.15, 0.9],
+    [olive, 21.8, 4.5, 1.30, 1.2], [spread, 22.8, -6.8, 1.35, 3.1], [olive, 22.5, -18.5, 1.25, 4.2], [spread, 4.2, -20.8, 1.18, 2.1],
+    [olive, -9.5, -10.5, 1.45, 5.0], [spread, 19.5, 12.5, 1.22, 0.7],
   ];
   for (const [proto, x, z, sc, ry] of trees) placeClone(proto, x, z, sc, ry, -0.08);
-
-  // Layered foundation shrubs, ferns, hostas, ornamental grasses & blooms
   const shrubs = [
-    // East foundation bed
-    [leafy, -1.2, -2.0, 0.95, 0.3], [fern,  -1.1, -3.6, 1.05, 1.1], [hosta, -1.1, -5.1, 1.1, 2.0],
-    [leafy, -1.2, -6.8, 1.00, 0.8], [bloom, -1.0, -8.2, 1.15, 1.7], [grass, -1.2, -9.8, 1.1, 0.4],
-    [hosta, -1.1, -11.2, 1.0, 2.4],
-    // Front lawn around boulders & stepped fence wall
-    [grass,  1.3,  2.4, 1.05, 0.5], [fern,   3.1,  3.1, 0.95, 1.8], [leafy,  1.8, 10.6, 1.1, 0.9],
-    [hosta,  3.5, 10.7, 1.05, 2.2], [bloom,  5.2, 10.6, 1.1, 1.3],  [leafy,  6.5, 10.5, 0.95, 3.0],
-    // West garage wall & driveway border
-    [leafy, 16.8,  5.5, 1.05, 0.6], [grass, 16.8,  2.2, 1.1, 1.5],  [fern,  16.9, -1.2, 1.05, 2.7],
-    [hosta, 16.8, -4.6, 1.05, 0.9], [bloom, 16.9, -7.2, 1.1, 1.9],
-    // Pool perimeter & South patio garden border
-    [grass, 19.2, -10.5, 1.15, 0.3], [leafy, 19.3, -13.0, 1.1, 1.7], [fern,  19.2, -15.5, 1.1, 2.9],
-    [hosta, 16.5, -18.3, 1.15, 0.8], [bloom, 14.5, -18.2, 1.1, 2.1],
-    [grass,  1.5, -15.8, 1.05, 0.4], [hosta,  4.2, -16.0, 1.1, 1.6], [bloom,  7.5, -16.1, 1.15, 2.5],
-    [fern,  10.2, -15.9, 1.05, 0.9], [leafy, -0.5, -14.8, 1.0, 1.4],
+    [leafy, -1.2, -2.0, 0.95, 0.3], [fern, -1.1, -3.6, 1.05, 1.1], [hosta, -1.1, -5.1, 1.1, 2.0], [leafy, -1.2, -6.8, 1.00, 0.8],
+    [bloom, -1.0, -8.2, 1.15, 1.7], [grass, -1.2, -9.8, 1.1, 0.4], [hosta, -1.1, -11.2, 1.0, 2.4],
+    [grass, 1.3, 2.4, 1.05, 0.5], [fern, 3.1, 3.1, 0.95, 1.8], [leafy, 1.8, 10.6, 1.1, 0.9], [hosta, 3.5, 10.7, 1.05, 2.2],
+    [bloom, 5.2, 10.6, 1.1, 1.3], [leafy, 6.5, 10.5, 0.95, 3.0],
+    [leafy, 16.8, 5.5, 1.05, 0.6], [grass, 16.8, 2.2, 1.1, 1.5], [fern, 16.9, -1.2, 1.05, 2.7], [hosta, 16.8, -4.6, 1.05, 0.9], [bloom, 16.9, -7.2, 1.1, 1.9],
+    [grass, 19.2, -10.5, 1.15, 0.3], [leafy, 19.3, -13.0, 1.1, 1.7], [fern, 19.2, -15.5, 1.1, 2.9], [hosta, 16.5, -18.3, 1.15, 0.8], [bloom, 14.5, -18.2, 1.1, 2.1],
+    [grass, 1.5, -15.8, 1.05, 0.4], [hosta, 4.2, -16.0, 1.1, 1.6], [bloom, 7.5, -16.1, 1.15, 2.5], [fern, 10.2, -15.9, 1.05, 0.9], [leafy, -0.5, -14.8, 1.0, 1.4],
   ];
   for (const [proto, x, z, sc, ry] of shrubs) placeClone(proto, x, z, sc, ry, -0.05);
 
-  // Sleek Modern Car parked inside 1PP Garage bay (attached to Floor_1PP)
-  if (car) {
-    const carInst = car.clone(true);
-    // Normalize car scale to ~4.4m long
-    const box = new THREE.Box3().setFromObject(carInst);
-    const sz = new THREE.Vector3(); box.getSize(sz);
-    const maxDim = Math.max(sz.x, sz.y, sz.z) || 1;
-    const targetLen = 4.35;
-    const s = targetLen / maxDim;
-    carInst.scale.setScalar(s);
-    const box2 = new THREE.Box3().setFromObject(carInst);
-    // Garage bay in glTF: x=10.5..15.0, y=-2.70, z=1.5..6.8
-    carInst.position.set(12.75, -2.70 - box2.min.y, 3.4);
-    carInst.rotation.y = Math.PI; // facing North out the garage door
-    (groups['Floor_1PP'] || scene).add(carInst);
-  }
+  // bake all trees/shrubs into one mesh per material (~170 draw calls -> a dozen)
+  const bakedLand = mergeByMaterial(landGroup);
+  landGroup.clear();
+  bakedLand.children.slice().forEach((c) => landGroup.add(c));
 
-  // Roborock Smart Vacuum in 1NP Living Room (attached to Floor_1NP)
-  if (robot) {
-    roborockObj = robot.clone(true);
-    const box = new THREE.Box3().setFromObject(roborockObj);
-    const sz = new THREE.Vector3(); box.getSize(sz);
-    const maxDim = Math.max(sz.x, sz.y, sz.z) || 1;
-    roborockObj.scale.setScalar(0.38 / maxDim);
-    const box2 = new THREE.Box3().setFromObject(roborockObj);
-    roborockObj.position.set(5.1, 0.015 - box2.min.y, -7.8);
-    (groups['Floor_1NP'] || scene).add(roborockObj);
-  }
+  // Procedural EV in the garage bay (x 9.6..15.6, z 1.05..7.4) and Roborock in the living room
+  const carInst = buildCar();
+  carInst.position.set(12.75, -2.70, 3.4);
+  carInst.userData.dev = 'ev';
+  pickables.push(carInst);
+  (groups['Floor_1PP'] || scene).add(carInst);
+  roborockObj = buildRobot();
+  roborockObj.position.set(5.1, 0.015, -7.8);
+  roborockObj.userData.dev = 'roborock';
+  pickables.push(roborockObj);
+  (groups['Floor_1NP'] || scene).add(roborockObj);
 
+  // Real CC0 Poly Haven furniture + procedural millwork (merged), then the LiDAR tech rooms
+  loaderSub.textContent = 'Furnishing rooms…';
+  const furn = await buildFurnishing({
+    gltfLoader, scene, floors: { Floor_1NP: groups.Floor_1NP, Floor_2NP: groups.Floor_2NP, Floor_1PP: groups.Floor_1PP },
+    registerWarm: (mat) => emissiveMats.warm.push(mat),
+  });
+  furnRefs = furn.refs;
+  furn.pickables.forEach((p) => pickables.push(p));
+  glowRefs = furnRefs.glows;
+  const tech = buildTechRooms(groups.Floor_1PP || scene);
+  techRefs = tech.refs;
+  tech.pickables.forEach((p) => pickables.push(p));
+
+  // cache everything the render loop needs (no traverse in animate)
   sceneReady = true;
+  markShadowDirty();
+  applyLighting();
   requestRender();
 }
 
-// Load main Villa Hošťálková GLB
+basementGround = new THREE.Mesh(new THREE.CircleGeometry(60, 48), new THREE.MeshStandardMaterial({ color: 0x1b1d1b, roughness: 0.95 }));
+basementGround.rotation.x = -Math.PI / 2;
+basementGround.position.set(8, -3.06, -4);
+basementGround.receiveShadow = true;
+basementGround.visible = false;
+scene.add(basementGround);
+
+// pickable villa meshes by node name -> device id
+function nameDev(name, pt) {
+  if (name === '1PP_WG_N_door' || name === '1PP_WG_N_slats') return 'garageDoor';
+  if (name.startsWith('POOL_Water') || name.startsWith('POOL_LED') || name.startsWith('POOL_Enclosure')) return 'pool';
+  if (name.startsWith('GREENROOF_Jacuzzi')) return 'jacuzzi';
+  if (name === '1NP_Fireplace_Wall') return pt && pt.y > 0.95 ? 'tv' : 'fireplace';
+  if (name.startsWith('SOLAR_')) return 'panel';
+  if (name.startsWith('1PP_Entrance_Door')) return 'entrance';
+  if (name.startsWith('TERRAIN_Bollard')) return 'bollards';
+  return null;
+}
+
 gltfLoader.load(
   './villa_v4_luxury.glb',
   (gltf) => {
     villaRoot = gltf.scene;
     villaRoot.traverse((obj) => {
-      if (obj.name && (obj.name.startsWith('Floor_') || obj.name.startsWith('Group_'))) {
-        groups[obj.name] = obj;
-      }
+      if (obj.name && (obj.name.startsWith('Floor_') || obj.name.startsWith('Group_'))) groups[obj.name] = obj;
       if (obj.name === 'TERRAIN_Lawn') lawnMesh = obj;
-      if (obj.name === '1PP_WG_N_door' || obj.name === '1PP_WG_N_slats') {
-        garageDoorMeshes.push({ obj, baseY: obj.position.y });
-      }
+      if (obj.name === '1PP_WG_N_door' || obj.name === '1PP_WG_N_slats') garageDoorMeshes.push({ obj, baseY: obj.position.y });
+      if (obj.name === 'POOL_Enclosure_Polycarbonate' || obj.name === 'POOL_Enclosure_Ribs') poolEnclosure.push(obj);
       if (obj.isMesh) {
         const isGlass = obj.name.includes('Glass') || obj.name.includes('Water') || obj.name.includes('Polycarbonate');
         obj.castShadow = !isGlass && !obj.name.includes('Lawn');
@@ -648,88 +665,178 @@ gltfLoader.load(
         else upgradeMaterial(obj.material);
       }
     });
+    // replace placeholders by the detailed LiDAR-based equipment
+    HIDE_NODES.forEach((n) => { const o = villaRoot.getObjectByName(n); if (o) o.visible = false; });
     scene.add(villaRoot);
+    villaRoot.updateMatrixWorld(true);
+    // pool enclosure slides along its tracks (scale about the parked end)
+    poolEnclosure.forEach((o) => { o.userData.z0 = -17.4; });
 
-    // Apply default hero state: Warm Evening 1NP Dollhouse Cutaway
+    cutaway = createCutaway(villaRoot);
     setFloor('1np', false);
-    camera.position.set(...CAM_VIEWS.cutaway1np.pos);
-    controls.target.set(...CAM_VIEWS.cutaway1np.tgt);
+    camera.position.set(...CAM_VIEWS['1np'].pos);
+    controls.target.set(...CAM_VIEWS['1np'].tgt);
     controls.update();
+    cutaway.update(camera, controls, true);
     applyLighting();
 
-    loaderSub.textContent = 'Planting landscaped garden & smart devices…';
-    populateAndonAssets().then(() => {
+    loaderSub.textContent = 'Planting garden, furnishing rooms & wiring devices…';
+    populateAssets().then(() => {
       loaderEl.classList.add('done');
       setTimeout(() => { loaderEl.style.display = 'none'; }, 480);
-    });
+    }).catch((e) => { console.error(e); loaderSub.textContent = 'Asset error: ' + (e?.message || e); });
   },
   (xhr) => {
-    if (xhr.total) {
-      const pct = Math.min(99, Math.round((xhr.loaded / xhr.total) * 100));
-      loaderSub.textContent = `Loading Villa Hošťálková… ${pct}%`;
-    }
+    if (xhr.total) loaderSub.textContent = `Loading Villa Hošťálková… ${Math.min(99, Math.round((xhr.loaded / xhr.total) * 100))}%`;
   },
-  (err) => {
-    loaderSub.textContent = 'Failed to load 3D model: ' + (err?.message || err);
-  }
+  (err) => { loaderSub.textContent = 'Failed to load 3D model: ' + (err?.message || err); }
 );
 
 // ============================================================
-// 8. DIRECT 3D CLICK-TO-TOGGLE ROOMS & DEVICES
+// 8. HOVER HIGHLIGHT + CLICK-TO-OPEN POPOVER (hover never changes state)
 // ============================================================
 const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
 let pointerDownPos = null;
+let dragging = false;
+let lastMoveT = 0;
+let hoverObj = null;
+const hoverBox = new THREE.Box3Helper(new THREE.Box3(), 0x9fefff);
+hoverBox.visible = false;
+hoverBox.material.depthTest = false;
+hoverBox.renderOrder = 10;
+scene.add(hoverBox);
 
-function zoneFromHitPoint(pt) {
-  // glTF coords: x = Blender X, y = Blender Z, z = -Blender Y
-  const bx = pt.x, by = -pt.z, bz = pt.y;
-  if (bx >= 13.5 && by >= 9.0) return 'pool';
-  if (bx >= 12.2 && by >= 0.0 && by <= 5.5 && bz >= -0.2) return 'jacuzzi';
-  if (bz < -0.5) return bx >= 9.0 ? 'garage' : 'bollards';
-  if (bz >= 2.9) {
-    if (bx >= 7.3) return 'master';
-    if (bx >= 3.6 && by >= 5.8) return 'study';
+function visibleDeep(o) { for (; o; o = o.parent) if (!o.visible) return false; return true; }
+function devOf(o) { for (; o; o = o.parent) if (o.userData && o.userData.dev) return o; return null; }
+function setNdc(e) { ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, camera); }
+function firstValid(hits) {
+  for (const h of hits) {
+    if (!visibleDeep(h.object)) continue;
+    if (cutaway && cutaway.isHitClipped(h.object, h.point)) continue;
+    return h;
+  }
+  return null;
+}
+
+function zoneFromHitPoint(p) {
+  const { x, y, z } = p;
+  if (x >= 13.9 && z <= -9.4 && y < 1.2) return 'pool';
+  if (x >= 12.2 && z >= -3.3 && z <= -0.6 && y > -0.2) return 'jacuzzi';
+  if (y < -0.5) {
+    if (x >= 11.45 && z <= -3.7 && z >= -9.4) return 'tech';
+    if (x >= 9.2 && z >= 0.9) return 'garage';
+    if (x < 11.45 && z <= -0.6) return 'entrance';
+    return 'garage';
+  }
+  if (y >= 2.9 && x < 12.4 && z > -12.2 && z < -0.5) {
+    if (x >= 7.5) return 'master';
+    if (z < -6.1) return x >= 3.7 ? 'study' : 'bedroom2';
     return 'bath2np';
   }
-  if (bx < 7.2 && by >= 6.2) return 'living';
-  if (bx >= 7.2 && by >= 4.5 && by <= 9.0) return 'dining';
-  if (bx >= 7.2 && by >= 0.8 && by < 4.5) return 'kitchen';
-  if (bx < 3.6 && by >= 0.8 && by < 6.2) return 'guest';
+  if (x > -0.4 && x < 12.4 && z > -12.2 && z < -0.5 && y < 3.0) {
+    if (x < 7.2 && z <= -6.2) return 'living';
+    if (x >= 7.2 && z <= -4.6) return 'dining';
+    if (x >= 7.2) return 'kitchen';
+    if (x < 3.6) return 'guest';
+    return 'living';
+  }
   return 'bollards';
 }
 
-canvas.addEventListener('pointerdown', (e) => {
-  pointerDownPos = { x: e.clientX, y: e.clientY };
+// Returns {dev, obj} for the nearest valid hit. `full` also raycasts the villa shell (used on click and to verify un-occluded hover).
+function pick(e, full) {
+  setNdc(e);
+  const ph = firstValid(raycaster.intersectObjects(pickables, true));
+  let villaHit = null;
+  if (villaRoot && (full || ph)) villaHit = firstValid(raycaster.intersectObject(villaRoot, true));
+  if (ph && (!villaHit || ph.distance <= villaHit.distance + 0.02)) {
+    const o = devOf(ph.object);
+    if (o) return { dev: o.userData.dev, obj: o };
+  }
+  if (full && villaHit) {
+    const named = nameDev(villaHit.object.name, villaHit.point);
+    if (named) return { dev: named, obj: villaHit.object };
+    return { dev: zoneFromHitPoint(villaHit.point), obj: null };
+  }
+  return null;
+}
+
+canvas.addEventListener('pointerdown', (e) => { pointerDownPos = { x: e.clientX, y: e.clientY }; dragging = true; hideHover(); });
+function hideHover() { if (hoverObj) { hoverObj = null; hoverBox.visible = false; canvas.style.cursor = ''; requestRender(); } }
+canvas.addEventListener('pointermove', (e) => {
+  if (dragging || !sceneReady) return;
+  const t = performance.now();
+  if (t - lastMoveT < 50) return; // throttle
+  lastMoveT = t;
+  const r = pick(e, false);
+  const obj = r && r.obj && r.obj.isObject3D && r.obj.userData.dev ? r.obj : null;
+  if (obj === hoverObj) return;
+  hoverObj = obj;
+  if (obj) {
+    hoverBox.box.setFromObject(obj);
+    hoverBox.box.expandByScalar(0.04);
+    hoverBox.visible = true;
+    canvas.style.cursor = 'pointer';
+  } else { hoverBox.visible = false; canvas.style.cursor = ''; }
+  requestRender();
 });
-canvas.addEventListener('pointerup', (e) => {
-  if (!pointerDownPos || !villaRoot) return;
+window.addEventListener('pointerup', (e) => {
+  dragging = false;
+  if (!pointerDownPos || !villaRoot || e.target !== canvas) { pointerDownPos = null; return; }
   const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
   pointerDownPos = null;
   if (dist > 6) return;
-  const ndc = new THREE.Vector2(
-    (e.clientX / window.innerWidth) * 2 - 1,
-    -(e.clientY / window.innerHeight) * 2 + 1
-  );
-  raycaster.setFromCamera(ndc, camera);
-  const hits = raycaster.intersectObject(villaRoot, true).filter(h => h.object.visible);
-  if (!hits.length) return;
-  const hitObj = hits[0].object;
-  let id = null;
-  if (hitObj.name.includes('WG_N_door') || hitObj.name.includes('WG_N_slats')) id = 'garageDoor';
-  else id = zoneFromHitPoint(hits[0].point);
-  if (id && devMap[id]) toggleDevice(id);
+  const r = pick(e, true);
+  if (r) openDevice(r.dev, e.clientX, e.clientY);
 });
 
 // ============================================================
-// 9. UI BINDINGS, POPOVER & TOAST
+// 9. UI: CARD, DRAWER, PILLS
 // ============================================================
-let toastTimer = null;
-function showToast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.remove('hidden');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 1800);
+function bridgeTv(on) {
+  if (!(bridgeState.connected && bridgeState.tv?.connected)) return false;
+  sendBridgeCommand('/api/tv/power', { on }).then((res) => {
+    showToast(res && res.ok ? `LG TV (10.0.0.63): ${res.message || (on ? 'Cast Active' : 'Standby')}` : `LG TV: ${res?.error || (on ? 'On' : 'Off')}`);
+    pollBridge();
+  });
+  return true;
+}
+function bridgeRoborock(on) {
+  if (!bridgeState.connected) return false;
+  if (bridgeState.roborock?.authenticated) {
+    sendBridgeCommand(on ? '/api/roborock/start' : '/api/roborock/dock', {}).then((res) => {
+      showToast(res?.ok ? `Roborock: ${res.message || (on ? 'Cleaning' : 'Docking')}` : `Roborock: ${res?.error || 'Error'}`);
+      pollBridge();
+    });
+    return true;
+  }
+  if (bridgeState.roborock?.discovered) {
+    showToast(`Roborock a294 found (${bridgeState.roborock.ip}) · Needs 6-digit email login (3D preview active)`);
+    return true;
+  }
+  return false;
+}
+
+const drawerEl = document.getElementById('drawer');
+const openDrawer = () => { drawerEl.classList.remove('hidden'); document.getElementById('btn-devices').classList.add('active'); };
+const closeDrawer = () => { drawerEl.classList.add('hidden'); document.getElementById('btn-devices').classList.remove('active'); };
+const toggleDrawer = () => (drawerEl.classList.contains('hidden') ? openDrawer() : closeDrawer());
+
+const cardUI = createCardUI({
+  apply: () => { applyLighting(); },
+  tvPower: (on) => { if (!bridgeTv(on)) showToast(`${devMap.tv.name}: ${on ? 'On' : 'Off'}`); },
+  roborockToggle: (on) => { if (!bridgeRoborock(on)) showToast(`${devMap.roborock.name}: ${on ? 'Cleaning' : 'Docked'}`); },
+  openDrawer,
+  onCardClose: () => requestRender(),
+});
+
+function openDevice(id, x = window.innerWidth * 0.75, y = window.innerHeight * 0.4) {
+  if (!id) return false;
+  const ok = cardUI.open(id, x, y);
+  if (ok) closeDrawer();
+  requestRender();
+  return ok;
 }
 
 function toggleDevice(id) {
@@ -737,98 +844,75 @@ function toggleDevice(id) {
   if (!d) return;
   d.on = !d.on;
   applyLighting();
-  if (id === 'tv' && bridgeState.connected && bridgeState.tv?.connected) {
-    sendBridgeCommand('/api/tv/power', { on: d.on }).then((res) => {
-      if (res && res.ok) {
-        showToast(`LG TV (10.0.0.63): ${res.message || (d.on ? 'Cast Active' : 'Standby')}`);
-        pollBridge();
-      } else {
-        showToast(`LG TV: ${res?.error || (d.on ? 'On' : 'Off')}`);
-      }
-    });
-    return;
-  }
-  if (id === 'roborock' && bridgeState.connected) {
-    if (bridgeState.roborock?.authenticated) {
-      const ep = d.on ? '/api/roborock/start' : '/api/roborock/dock';
-      sendBridgeCommand(ep, {}).then((res) => {
-        showToast(res?.ok ? `Roborock: ${res.message || (d.on ? 'Cleaning' : 'Docking')}` : `Roborock: ${res?.error || 'Error'}`);
-        pollBridge();
-      });
-      return;
-    } else if (bridgeState.roborock?.discovered) {
-      showToast(`Roborock a294 found (${bridgeState.roborock.ip}) · Needs 6-digit email login (3D preview active)`);
-      return;
-    }
-  }
+  if (id === 'tv' && bridgeTv(d.on)) return;
+  if (id === 'roborock' && bridgeRoborock(d.on)) return;
   showToast(`${d.name}: ${id === 'garageDoor' ? (d.on ? 'Opening' : 'Closing') : (d.on ? 'On' : 'Off')}`);
 }
 
-function buildDevicePopover() {
+function stateLabel(d) {
+  if (d.id === 'garageDoor') return d.on ? 'Open' : 'Closed';
+  if (d.id === 'roborock') return d.on ? 'Cleaning 1NP' : 'Docked';
+  if (d.cat === 'light' && !circuitOn(d)) return 'No power';
+  return d.on ? 'On' : 'Off';
+}
+function buildDrawerGrids() {
   const lg = document.getElementById('lights-grid');
   const dg = document.getElementById('devices-grid');
   lg.innerHTML = ''; dg.innerHTML = '';
   for (const d of DEVICES) {
     const btn = document.createElement('button');
     btn.className = 'dev-tile' + (d.cyan ? ' cyan' : '') + (d.on ? ' on' : '');
-    btn.dataset.dev = d.id;
-    const stateLabel = d.id === 'garageDoor' ? (d.on ? 'Open' : 'Closed')
-      : d.id === 'roborock' ? (d.on ? 'Cleaning 1NP' : 'Docked')
-      : (d.on ? 'On' : 'Off');
-    btn.innerHTML = `<span class="dev-name">${d.name}</span><span class="dev-state">${stateLabel}</span>`;
+    btn.innerHTML = `<span class="dev-name">${d.name}</span><span class="dev-state">${stateLabel(d)}</span>`;
     btn.addEventListener('click', () => toggleDevice(d.id));
+    btn.addEventListener('contextmenu', (e) => { e.preventDefault(); openDevice(d.id, window.innerWidth - 10, 200); });
     (d.cat === 'light' ? lg : dg).appendChild(btn);
   }
 }
-
 function updateUIState() {
-  const onCount = DEVICES.filter(d => d.on).length;
-  document.getElementById('active-count').textContent = `${onCount} of ${DEVICES.length} on`;
+  const counted = DEVICES.filter((d) => d.cat !== 'tech');
+  const onCount = counted.filter((d) => d.on && circuitOn(d)).length;
+  document.getElementById('active-count').textContent = `${onCount} of ${counted.length} on`;
   document.getElementById('qa-garage').classList.toggle('active', devMap.garageDoor.on);
   document.getElementById('qa-roborock').classList.toggle('active', devMap.roborock.on);
   document.getElementById('qa-tv').classList.toggle('active', devMap.tv.on);
-  const anyLightOn = DEVICES.filter(d => d.cat === 'light').some(d => d.on);
-  document.getElementById('qa-alllights').classList.toggle('active', anyLightOn);
-  buildDevicePopover();
+  document.getElementById('qa-pool').classList.toggle('active', devMap.pool.on);
+  document.getElementById('qa-alllights').classList.toggle('active', DEVICES.some((d) => d.cat === 'light' && d.on));
+  const loadEl = document.getElementById('load-kw');
+  if (loadEl) loadEl.textContent = cardUI.totalKw().toFixed(1) + ' kW';
+  if (!drawerEl.classList.contains('hidden') || !buildDrawerGrids.done) { buildDrawerGrids(); buildDrawerGrids.done = true; }
 }
 
-document.querySelectorAll('#floor-bar .seg-btn').forEach(btn => {
-  btn.addEventListener('click', () => setFloor(btn.dataset.floor, true));
+const TECH_ITEMS = [
+  ['heatpump', 'IVT Tepelné čerpadlo'], ['buffer', 'Akumulační nádrž'], ['boiler', 'Dražice zásobník TUV'], ['panel', 'Rozvaděč + FVE'],
+  ['valve', 'Hlavní uzávěr vody'], ['manifold', 'Podlahové topení'], ['poolTech', 'Bazénová technika'], ['router', 'Router & síť'], ['ev', 'EV wallbox'],
+];
+const techGrid = document.getElementById('tech-grid');
+TECH_ITEMS.forEach(([id, label]) => {
+  const b = document.createElement('button');
+  b.className = 'cam-chip'; b.textContent = label;
+  b.addEventListener('click', () => { setView(id === 'poolTech' || id === 'ev' ? (id === 'ev' ? '1pp' : 'tech') : 'tech'); openDevice(id, 20, 200); });
+  techGrid.appendChild(b);
 });
-document.querySelectorAll('#mood-bar .mood-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    setMood(btn.dataset.mood);
-    showToast(`Scene: ${btn.textContent.trim()}`);
-  });
-});
+
+document.querySelectorAll('#floor-bar .seg-btn').forEach((btn) => btn.addEventListener('click', () => { setView(btn.dataset.floor); }));
+document.querySelectorAll('.focus-btn').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.view)));
+document.querySelectorAll('#mood-bar .mood-btn').forEach((btn) => btn.addEventListener('click', () => { setMood(btn.dataset.mood); showToast(`Scene: ${btn.textContent.trim()}`); }));
 document.getElementById('qa-garage').addEventListener('click', () => toggleDevice('garageDoor'));
 document.getElementById('qa-roborock').addEventListener('click', () => toggleDevice('roborock'));
 document.getElementById('qa-tv').addEventListener('click', () => toggleDevice('tv'));
+document.getElementById('qa-pool').addEventListener('click', () => toggleDevice('pool'));
 document.getElementById('qa-alllights').addEventListener('click', () => {
-  const lights = DEVICES.filter(d => d.cat === 'light');
-  const turnOn = !lights.some(d => d.on);
-  lights.forEach(d => { d.on = turnOn; });
+  const lights = DEVICES.filter((d) => d.cat === 'light');
+  const turnOn = !lights.some((d) => d.on);
+  lights.forEach((d) => { d.on = turnOn; });
   applyLighting();
   showToast(turnOn ? 'All Room Lights: On' : 'All Room Lights: Off');
 });
-
-const popEl = document.getElementById('devices-popover');
-const togglePop = () => {
-  popEl.classList.toggle('hidden');
-  document.getElementById('btn-devices').classList.toggle('active', !popEl.classList.contains('hidden'));
-};
-document.getElementById('btn-devices').addEventListener('click', togglePop);
-document.getElementById('status-pill').addEventListener('click', togglePop);
-document.getElementById('pop-close').addEventListener('click', togglePop);
-
-document.querySelectorAll('.cam-chip').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const v = CAM_VIEWS[btn.dataset.cam];
-    if (!v) return;
-    if (v.floor) setFloor(v.floor, false);
-    flyTo(v.pos, v.tgt);
-  });
-});
+document.getElementById('btn-devices').addEventListener('click', toggleDrawer);
+document.getElementById('status-pill').addEventListener('click', toggleDrawer);
+document.getElementById('bridge-pill').addEventListener('click', toggleDrawer);
+document.getElementById('pop-close').addEventListener('click', closeDrawer);
+document.querySelectorAll('.cam-chip[data-cam]').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.cam)));
 
 const GALLERY = [
   ['v4_lux_06_evening_glow.png', 'Evening Twilight & Warm Interior Glow'],
@@ -851,46 +935,84 @@ document.getElementById('gallery-close').addEventListener('click', () => gModal.
 document.getElementById('gallery-backdrop').addEventListener('click', () => gModal.classList.add('hidden'));
 
 // ============================================================
-// 10. ON-DEMAND RENDER LOOP (0% Idle GPU!) + ANIMATIONS
+// 10. ON-DEMAND RENDER LOOP — no allocations / traversals per frame
 // ============================================================
 let rafId = null;
+let continuous = false;
+const frameTimes = new Float32Array(90);
+let frameIdx = 0, frameCount = 0, lastFrameT = 0;
 function requestRender() {
   if (rafId !== null) return;
   rafId = requestAnimationFrame(tick);
 }
+const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 function tick(now) {
   rafId = null;
-  let keepGoing = false;
+  let keepGoing = continuous;
 
   if (camAnim) {
     const t = Math.min(1, (now - camAnim.t0) / camAnim.dur);
-    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const e = ease(t);
     camera.position.lerpVectors(camAnim.p0, camAnim.p1, e);
     controls.target.lerpVectors(camAnim.g0, camAnim.g1, e);
-    if (t < 1) keepGoing = true;
-    else camAnim = null;
+    if (t < 1) keepGoing = true; else camAnim = null;
   }
+  if (controls.update()) keepGoing = true;
+  if (cutaway && cutaway.update(camera, controls)) { keepGoing = true; markShadowDirty(); }
 
-  const targetOpen = devMap.garageDoor.on ? 1 : 0;
-  if (Math.abs(garageDoorOpenFrac - targetOpen) > 0.004) {
-    garageDoorOpenFrac += (targetOpen - garageDoorOpenFrac) * 0.12;
-    for (const g of garageDoorMeshes) {
-      g.obj.position.y = g.baseY + garageDoorOpenFrac * 2.15;
-    }
+  // CAME garage door
+  const tOpen = devMap.garageDoor.on ? 1 : 0;
+  if (Math.abs(garageDoorOpenFrac - tOpen) > 0.004) {
+    markShadowDirty();
+    garageDoorOpenFrac += (tOpen - garageDoorOpenFrac) * 0.12;
+    for (let i = 0; i < garageDoorMeshes.length; i++) garageDoorMeshes[i].obj.position.y = garageDoorMeshes[i].baseY + garageDoorOpenFrac * 2.15;
     keepGoing = true;
   }
-
+  // Pool cover: retractable enclosure slides over the water
+  const tCover = SYS.pool.cover ? 1 : 0;
+  if (Math.abs(poolCoverFrac - tCover) > 0.004) {
+    markShadowDirty();
+    poolCoverFrac += (tCover - poolCoverFrac) * 0.08;
+    const s = 1 + poolCoverFrac * 1.5;
+    for (let i = 0; i < poolEnclosure.length; i++) { const o = poolEnclosure[i]; o.scale.z = s; o.position.z = o.userData.z0 * (1 - s); }
+    keepGoing = true;
+  }
+  // Water valve lever (open = along pipe, shut = across)
+  const tValve = SYS.valve.open ? 0 : 1;
+  if (techRefs && Math.abs(valveFrac - tValve) > 0.004) {
+    valveFrac += (tValve - valveFrac) * 0.15;
+    techRefs.valveLever.rotation.y = valveFrac * Math.PI / 2;
+    keepGoing = true;
+  }
   if (devMap.roborock.on && roborockObj) {
+    markShadowDirty();
     roborockPhase += 0.014;
     roborockObj.position.x = 4.2 + Math.cos(roborockPhase) * 1.45;
     roborockObj.position.z = -8.4 + Math.sin(roborockPhase * 1.3) * 1.35;
     roborockObj.rotation.y = -roborockPhase;
     keepGoing = true;
   }
+  // EV charging ring + jacuzzi jets pulse
+  if (furnRefs) {
+    if (SYS.ev.charging) {
+      const k = 0.5 + 0.5 * Math.sin(now / 260);
+      furnRefs.evRingMat.emissiveIntensity = 1.2 + k * 3.2;
+      furnRefs.evRing.scale.set(1 + k * 0.05, 1, 1.9 + k * 0.1);
+      keepGoing = true;
+    } else if (furnRefs.evRingMat.emissiveIntensity !== 0.3) { furnRefs.evRingMat.emissiveIntensity = 0.3; furnRefs.evRing.scale.set(1, 1, 1.9); }
+    if (SYS.jacuzzi.jets) {
+      const k = (now / 900) % 1;
+      furnRefs.jacuzziRing.scale.set(0.5 + k * 0.7, 1, 0.4 + k * 0.6);
+      furnRefs.jacuzziRing.visible = true;
+      keepGoing = true;
+    } else furnRefs.jacuzziRing.visible = false;
+  }
 
-  if (controls.update()) keepGoing = true;
   renderer.render(scene, camera);
+
+  if (lastFrameT) { frameTimes[frameIdx] = now - lastFrameT; frameIdx = (frameIdx + 1) % frameTimes.length; if (frameCount < frameTimes.length) frameCount++; }
+  lastFrameT = keepGoing ? now : 0;
   if (keepGoing) requestRender();
 }
 
@@ -902,358 +1024,39 @@ window.addEventListener('resize', () => {
   requestRender();
 });
 
+function getFPS() {
+  if (!frameCount) return 0;
+  let sum = 0;
+  for (let i = 0; i < frameCount; i++) sum += frameTimes[i];
+  return Math.round((1000 / (sum / frameCount)) * 10) / 10;
+}
+
+// Automated verification hooks
+window.__villaDebug = {
+  getFPS,
+  getDrawCalls: () => renderer.info.render.calls,
+  setFloor: (f) => setView(f === 'exterior' || FLOOR_RULES[f] ? f : '1np', false),
+  setScene: (m) => setMood(m),
+  openDevice: (id) => openDevice(id),
+  setCamera: (pos, tgt) => { camAnim = null; camera.position.set(...pos); controls.target.set(...tgt); controls.update(); if (cutaway) cutaway.update(camera, controls, true); renderer.render(scene, camera); },
+  setContinuous: (v) => { continuous = !!v; requestRender(); },
+  // draw-call breakdown by top-level group (debug only; traverses once on demand)
+  getSceneStats: () => {
+    const out = {};
+    scene.children.forEach((c) => { let n = 0; c.traverse((o) => { if (o.isMesh && visibleDeep(o)) n++; }); out[c.name || c.type] = n; });
+    return out;
+  },
+  getState: () => ({ floor: currentFloor, mood: currentMood, ready: sceneReady, lights: renderer.info.render.calls, pickables: pickables.length, card: cardUI.currentId() }),
+};
+// Back-compat for the older verification harness (web_verify/capture.mjs)
 window.__villa = {
   isReady: () => sceneReady,
-  setFloor: (f) => setFloor(f, false),
-  setMood: (m) => setMood(m),
-  setView: (key) => {
-    const v = CAM_VIEWS[key];
-    if (!v) return;
-    if (v.floor) setFloor(v.floor, false);
-    camAnim = null;
-    camera.position.set(...v.pos);
-    controls.target.set(...v.tgt);
-    controls.update();
-    renderer.render(scene, camera);
-  },
+  setFloor: (f) => setView(f, false),
+  setMood: (m) => setMood(m === 'work' ? 'day' : m),
+  setView: (key) => setView(key === 'cutaway1np' ? '1np' : key === 'cutaway2np' ? '2np' : key === 'cutaway1pp' ? '1pp' : key, false),
   toggleDevice: (id) => toggleDevice(id),
-  renderNow: () => renderer.render(scene, camera),
+  renderNow: () => { if (cutaway) cutaway.update(camera, controls, true); renderer.render(scene, camera); },
 };
 
+initBridge(devMap, () => { updateUIState(); requestRender(); });
 requestRender();
-
-
-// ============================================================
-// 11. SMART_BRIDGE_INTEGRATION (Live Local Wi-Fi TV, Roborock & Router v2)
-// ============================================================
-const BRIDGE_URL = (() => {
-  const qs = new URLSearchParams(window.location.search).get('bridge');
-  if (qs) return qs.replace(/\/+$/, '');
-  if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-    if (window.location.port === '8765') return window.location.origin;
-  }
-  return 'http://127.0.0.1:8765';
-})();
-
-const bridgeState = {
-  connected: false,
-  tv: null,
-  roborock: null,
-  network: null,
-  speedTesting: false,
-  showtimeBusy: false,
-};
-
-async function sendBridgeCommand(path, body = {}, timeoutMs = 12000) {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), timeoutMs);
-    const r = await fetch(BRIDGE_URL + path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: ctrl.signal,
-    });
-    clearTimeout(t);
-    return await r.json();
-  } catch (e) {
-    return { ok: false, error: e.message || 'Bridge unreachable' };
-  }
-}
-
-function startCzechVoiceInput(onResult) {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { showToast('Hlasové zadávání není v tomto prohlížeči podporováno'); return; }
-  const rec = new SR();
-  rec.lang = 'cs-CZ';
-  rec.interimResults = false;
-  rec.maxAlternatives = 1;
-  showToast('Poslouchám česky…');
-  rec.onresult = (e) => {
-    const txt = e.results?.[0]?.[0]?.transcript || '';
-    if (txt) onResult(txt);
-  };
-  rec.onerror = () => showToast('Hlas nerozpoznán — zkus napsat text');
-  rec.start();
-}
-
-function renderBridgeUI() {
-  const pill = document.getElementById('bridge-pill');
-  const label = document.getElementById('bridge-label');
-  const popSub = document.querySelector('.pop-sub');
-  const liveSec = document.getElementById('live-section');
-  const liveCards = document.getElementById('live-cards');
-  if (!pill || !label) return;
-
-  if (!bridgeState.connected) {
-    pill.classList.remove('live');
-    label.textContent = 'Demo';
-    if (popSub) popSub.textContent = 'Click rooms in 3D or toggle below · Demo Mode';
-    if (liveSec) liveSec.classList.add('hidden');
-    return;
-  }
-
-  pill.classList.add('live');
-  const parts = [];
-  if (bridgeState.tv?.connected) parts.push('LG TV');
-  if (bridgeState.roborock?.authenticated) parts.push('Roborock');
-  label.textContent = parts.length ? `Live · ${parts.join(' & ')}` : 'Live Bridge';
-  if (popSub) popSub.textContent = `Live Wi-Fi Bridge · ${BRIDGE_URL.replace(/^https?:\/\//, '')}`;
-
-  if (!liveSec || !liveCards) return;
-  // Avoid clobbering an input the user is actively typing into
-  if (liveCards.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
-
-  liveSec.classList.remove('hidden');
-  liveCards.innerHTML = '';
-
-  // --- 1. LG TV + Full Remote v2 + Czech "Pusť mi..." ---
-  const tv = bridgeState.tv;
-  if (tv) {
-    const rem = tv.remote || {};
-    const volPct = typeof tv.volume === 'number' ? Math.round(tv.volume * 100) : null;
-    const card = document.createElement('div');
-    card.className = 'live-card' + (tv.connected ? ' connected' : '');
-    const badgeTxt = rem.ready ? 'Full Remote' : (tv.connected ? 'Cast Live' : 'Offline');
-    const meta = tv.connected
-      ? `${tv.ip} · ${tv.app || 'Idle'} · ${tv.standby ? 'Standby' : 'Active'}${volPct !== null ? ` · Vol ${volPct}%${tv.muted ? ' (Muted)' : ''}` : ''}`
-      : `${tv.ip || '10.0.0.63'} · Offline`;
-
-    const pinHtml = !rem.ready ? `
-      <div class="pin-box">
-        <div class="pin-box-label">${rem.awaitingPin ? 'Zadej 6místný PIN z obrazovky TV:' : 'Pro plný ovladač & „Pusť mi…“ spáruj TV ovladač:'}</div>
-        <div class="tv-ask-row" style="margin:0">
-          <button class="live-btn fun" data-act="tv-pair-start">Zobrazit PIN</button>
-          <input class="tv-input" id="tv-pin-input" placeholder="6místný PIN" maxlength="8" />
-          <button class="live-btn accent" data-act="tv-pair-code">Spárovat</button>
-        </div>
-      </div>
-    ` : '';
-
-    card.innerHTML = `
-      <div class="live-card-head">
-        <span class="live-card-title">📺 ${tv.name || 'LG TV'} — Ovladač & „Pusť mi…“</span>
-        <span class="live-card-badge ${tv.connected ? 'ok' : 'warn'}">${badgeTxt}</span>
-      </div>
-      <div class="live-card-meta">${meta}</div>
-      ${pinHtml}
-      <div class="tv-ask-row">
-        <input class="tv-input" id="tv-ask-input" placeholder="Pusť mi Zrádce, přírodu 4K, Výměnu manželek…" />
-        <button class="live-btn" data-act="tv-mic" title="Hlasem česky">🎤</button>
-        <button class="live-btn accent" data-act="tv-ask">Pusť</button>
-      </div>
-      <div class="chip-row">
-        <button class="mini-chip" data-q="pusť mi hezkou přírodu 4K dokument">🌿 Příroda 4K</button>
-        <button class="mini-chip" data-q="pusť mi americkou sérii zrádců">🕵️ Zrádci</button>
-        <button class="mini-chip" data-q="pusť mi výměnu manželek">🏠 Výměna manželek</button>
-        <button class="mini-chip" data-q="ukaž mi nejlepší filmy">🎬 Nejlepší filmy</button>
-      </div>
-      <div class="dpad-wrap">
-        <div class="dpad-grid">
-          <span></span><button class="live-btn" data-key="DPAD_UP">▲</button><span></span>
-          <button class="live-btn" data-key="DPAD_LEFT">◀</button><button class="live-btn accent" data-key="DPAD_CENTER">OK</button><button class="live-btn" data-key="DPAD_RIGHT">▶</button>
-          <span></span><button class="live-btn" data-key="DPAD_DOWN">▼</button><span></span>
-        </div>
-        <div class="live-btn-row" style="flex:1;justify-content:flex-end">
-          <button class="live-btn" data-key="POWER" title="Power">⏻</button>
-          <button class="live-btn" data-key="HOME" title="Home">⌂</button>
-          <button class="live-btn" data-key="BACK" title="Zpět">↩</button>
-          <button class="live-btn" data-key="MEDIA_PLAY_PAUSE" title="Play/Pause">⏯</button>
-          <button class="live-btn" data-act="tv-mute">${tv.muted ? '🔊' : '🔇'}</button>
-          <button class="live-btn" data-act="tv-voldown">Vol−</button>
-          <button class="live-btn" data-act="tv-volup">Vol+</button>
-        </div>
-      </div>
-      <div class="live-btn-row">
-        <button class="live-btn" data-app="youtube">YouTube</button>
-        <button class="live-btn" data-app="netflix">Netflix</button>
-        <button class="live-btn" data-app="prima">Prima+</button>
-        <button class="live-btn" data-app="oneplay">Oneplay</button>
-        <button class="live-btn" data-app="spotify">Spotify</button>
-      </div>
-    `;
-
-    const askInput = card.querySelector('#tv-ask-input');
-    const doAsk = async (q) => {
-      const txt = (q || askInput?.value || '').trim();
-      if (!txt) return;
-      const res = await sendBridgeCommand('/api/tv/ask', { query: txt });
-      showToast(res?.ok ? res.message : (res?.error || 'Chyba TV'));
-      pollBridge();
-    };
-    card.querySelector('[data-act="tv-ask"]')?.addEventListener('click', () => doAsk());
-    askInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doAsk(); });
-    card.querySelector('[data-act="tv-mic"]')?.addEventListener('click', () => {
-      startCzechVoiceInput((txt) => { if (askInput) askInput.value = txt; doAsk(txt); });
-    });
-    card.querySelectorAll('.mini-chip[data-q]').forEach(ch => ch.addEventListener('click', () => doAsk(ch.dataset.q)));
-
-    card.querySelector('[data-act="tv-pair-start"]')?.addEventListener('click', async () => {
-      showToast('Posílám žádost o PIN na televizi…');
-      const res = await sendBridgeCommand('/api/tv/remote/pair/start', {});
-      showToast(res?.ok ? res.message : (res?.error || 'Párování selhalo'));
-      pollBridge();
-    });
-    card.querySelector('[data-act="tv-pair-code"]')?.addEventListener('click', async () => {
-      const pin = card.querySelector('#tv-pin-input')?.value?.trim();
-      if (!pin) return showToast('Zadej 6místný PIN z TV');
-      showToast('Ověřuji PIN…');
-      const res = await sendBridgeCommand('/api/tv/remote/pair/code', { code: pin });
-      showToast(res?.ok ? res.message : (res?.error || 'Neplatný PIN'));
-      pollBridge();
-    });
-
-    card.querySelectorAll('[data-key]').forEach(b => b.addEventListener('click', async () => {
-      const res = await sendBridgeCommand('/api/tv/remote/key', { key: b.dataset.key });
-      if (!res?.ok) showToast(res?.error || 'Ovladač nepřipojen');
-    }));
-    card.querySelectorAll('[data-app]').forEach(b => b.addEventListener('click', async () => {
-      const res = await sendBridgeCommand('/api/tv/remote/launch', { app: b.dataset.app });
-      showToast(res?.ok ? res.message : (res?.error || 'Nelze spustit aplikaci'));
-    }));
-    card.querySelector('[data-act="tv-mute"]')?.addEventListener('click', async () => {
-      const res = await sendBridgeCommand('/api/tv/mute', { muted: !tv.muted });
-      showToast(res?.ok ? res.message : (res?.error || 'Failed'));
-      pollBridge();
-    });
-    card.querySelector('[data-act="tv-voldown"]')?.addEventListener('click', async () => {
-      const res = await sendBridgeCommand('/api/tv/volume', { delta: -0.1 });
-      showToast(res?.ok ? res.message : (res?.error || 'Failed'));
-      pollBridge();
-    });
-    card.querySelector('[data-act="tv-volup"]')?.addEventListener('click', async () => {
-      const res = await sendBridgeCommand('/api/tv/volume', { delta: 0.1 });
-      showToast(res?.ok ? res.message : (res?.error || 'Failed'));
-      pollBridge();
-    });
-
-    liveCards.appendChild(card);
-  }
-
-  // --- 2. Roborock Qrevo 2 Pro Series + Showtime + Czech Voice on TV ---
-  const rr = bridgeState.roborock;
-  if (rr) {
-    const card = document.createElement('div');
-    card.className = 'live-card' + (rr.connected ? ' connected' : '');
-    const meta = rr.connected
-      ? `${rr.ip} · ${rr.state || 'Docked'}${rr.battery != null ? ` · 🔋 ${rr.battery}%` : ''}`
-      : `${rr.ip || '10.0.0.104'} · ${rr.state || 'Offline'}`;
-    card.innerHTML = `
-      <div class="live-card-head">
-        <span class="live-card-title">🤖 ${rr.name || 'Roborock Qrevo'}</span>
-        <span class="live-card-badge ${rr.connected ? 'ok' : 'warn'}">${rr.connected ? 'Live L01' : 'Offline'}</span>
-      </div>
-      <div class="live-card-meta">${meta}</div>
-      <div class="live-btn-row" style="margin-bottom:6px">
-        <button class="live-btn fun" data-act="rr-showtime">Ukázka</button>
-        <button class="live-btn fun" data-act="rr-dance">Otočka</button>
-        <button class="live-btn" data-act="rr-locate">🔊 Locate</button>
-      </div>
-      <div class="live-btn-row" style="margin-bottom:6px">
-        <button class="live-btn" data-act="rr-start">▶ Start</button>
-        <button class="live-btn" data-act="rr-pause">⏸ Pauza</button>
-        <button class="live-btn" data-act="rr-dock">⚡ Dok</button>
-      </div>
-      <div class="tv-ask-row" style="margin:0">
-        <input class="tv-input" id="tts-input" placeholder="Řekni cokoliv česky v obýváku…" />
-        <button class="live-btn accent" data-act="tts-speak">🗣️ Řekni</button>
-      </div>
-    `;
-
-    const bindRr = (sel, ep, labelMsg, timeoutMs = 15000) => {
-      card.querySelector(sel)?.addEventListener('click', async () => {
-        showToast(labelMsg);
-        const res = await sendBridgeCommand(ep, {}, timeoutMs);
-        showToast(res?.ok ? (res.message || 'Hotovo') : (res?.error || 'Chyba'));
-        pollBridge();
-      });
-    };
-    bindRr('[data-act="rr-showtime"]', '/api/roborock/showtime', 'Spouštím ukázku…', 25000);
-    bindRr('[data-act="rr-dance"]', '/api/roborock/dance', 'Roborock tančí na místě!', 20000);
-    bindRr('[data-act="rr-locate"]', '/api/roborock/locate', 'Volám Roborock…');
-    bindRr('[data-act="rr-start"]', '/api/roborock/start', 'Spouštím úklid…');
-    bindRr('[data-act="rr-pause"]', '/api/roborock/pause', 'Pozastavuji…');
-    bindRr('[data-act="rr-dock"]', '/api/roborock/dock', 'Posílám do stanice…');
-
-    const ttsInput = card.querySelector('#tts-input');
-    const doSpeak = async () => {
-      const txt = (ttsInput?.value || '').trim();
-      if (!txt) return showToast('Napiš větu, kterou má obývák říct');
-      showToast('Generuji český hlas a posílám na TV…');
-      const res = await sendBridgeCommand('/api/tts/speak', { text: txt }, 18000);
-      showToast(res?.ok ? res.message : (res?.error || 'TTS chyba'));
-    };
-    card.querySelector('[data-act="tts-speak"]')?.addEventListener('click', doSpeak);
-    ttsInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSpeak(); });
-
-    liveCards.appendChild(card);
-  }
-
-  // --- 3. Router & Internet Stats + Kdo je doma + Speed Test ---
-  const net = bridgeState.network;
-  if (net) {
-    const sp = net.speedTest;
-    const card = document.createElement('div');
-    card.className = 'live-card connected';
-    const peopleHtml = (net.presence?.peopleHome || []).map(p => `<span class="presence-pill">${p.icon} ${p.label}</span>`).join('')
-      || '<span class="live-card-meta" style="margin:0">Nikdo na Wi-Fi</span>';
-    card.innerHTML = `
-      <div class="live-card-head">
-        <span class="live-card-title">🌐 Router ${net.router?.name || 'EconetAPS'} & Síť</span>
-        <span class="live-card-badge ok">${net.presence?.totalDevices || 0} zařízení</span>
-      </div>
-      <div class="net-grid">
-        <div class="net-stat"><div class="net-stat-k">Router</div><div class="net-stat-v">${net.router?.pingMs != null ? net.router.pingMs + ' ms' : '—'}</div></div>
-        <div class="net-stat"><div class="net-stat-k">Internet</div><div class="net-stat-v">${net.internet?.pingMs != null ? net.internet.pingMs + ' ms' : '—'}</div></div>
-        <div class="net-stat"><div class="net-stat-k">Download</div><div class="net-stat-v">${sp?.downloadMbps != null ? sp.downloadMbps + ' Mbps' : '—'}</div></div>
-      </div>
-      ${sp ? `<div class="live-card-meta" style="margin-bottom:5px">Upload: ${sp.uploadMbps ?? '—'} Mbps · Odezva: ${sp.responsivenessRpm ?? '—'} RPM · RTT: ${sp.baseRttMs ?? '—'} ms</div>` : ''}
-      <div class="live-btn-row" style="margin-bottom:4px">
-        <button class="live-btn accent" data-act="net-speedtest" ${bridgeState.speedTesting ? 'disabled' : ''}>${bridgeState.speedTesting ? 'Měřím rychlost…' : '⚡ Změřit rychlost internetu'}</button>
-      </div>
-      <div class="live-card-meta" style="margin:4px 0 2px">Kdo je doma:</div>
-      <div class="presence-row">${peopleHtml}</div>
-    `;
-    card.querySelector('[data-act="net-speedtest"]')?.addEventListener('click', async () => {
-      bridgeState.speedTesting = true;
-      renderBridgeUI();
-      showToast('Měřím reálnou rychlost internetu (~8 s)…');
-      const res = await sendBridgeCommand('/api/network/speedtest', {}, 35000);
-      bridgeState.speedTesting = false;
-      if (res?.ok) {
-        showToast(`Rychlost: ↓ ${res.downloadMbps} Mbps · ↑ ${res.uploadMbps} Mbps`);
-      } else {
-        showToast('Speed test chyba: ' + (res?.error || 'neznámá'));
-      }
-      pollBridge();
-    });
-    liveCards.appendChild(card);
-  }
-}
-
-async function pollBridge() {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 2500);
-    const r = await fetch(BRIDGE_URL + '/api/status', { signal: ctrl.signal });
-    clearTimeout(t);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const data = await r.json();
-    bridgeState.connected = true;
-    bridgeState.tv = data.tv || null;
-    bridgeState.roborock = data.roborock || null;
-    bridgeState.network = data.network || null;
-    if (data.tv?.name) devMap.tv.name = data.tv.name;
-    if (data.roborock?.name) devMap.roborock.name = data.roborock.name;
-    renderBridgeUI();
-  } catch {
-    if (bridgeState.connected) {
-      bridgeState.connected = false;
-      renderBridgeUI();
-    }
-  }
-}
-
-document.getElementById('bridge-pill')?.addEventListener('click', togglePop);
-pollBridge();
-setInterval(pollBridge, 10000);

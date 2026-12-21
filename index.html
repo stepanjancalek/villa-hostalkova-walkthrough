@@ -28,25 +28,19 @@
 
   <!-- Top-Left Status Pill (Andon-style) -->
   <div class="top-left">
-    <button id="status-pill" class="glass-pill brand-pill" title="Open smart-home devices">
+    <button id="status-pill" class="glass-pill brand-pill" title="Open controls drawer">
       <span class="brand-dot"></span>
       <span class="brand-name">Villa Hošťálková</span>
       <span class="pill-sep">·</span>
-      <span id="active-count" class="active-count">11 of 14 on</span>
+      <span id="active-count" class="active-count">— of — on</span>
     </button>
     <button id="bridge-pill" class="glass-pill bridge-pill" title="Local Smart Home Bridge (127.0.0.1:8765)">
       <span id="bridge-dot" class="bridge-dot"></span>
       <span id="bridge-label">Demo</span>
     </button>
-    <div id="solar-pill" class="glass-pill telemetry-pill" title="FVE Solar & Home Power (Demo)">
-      <span class="telemetry-icon">☀</span>
-      <span id="solar-kw">4.8 kW</span>
-      <span class="pill-sep">·</span>
-      <span id="bat-soc">86%</span>
-    </div>
   </div>
 
-  <!-- Top-Right Floor Cutaway & Tools Pill -->
+  <!-- Top-Right: Floor / View selector, quick focus, drawer toggle -->
   <div class="top-right">
     <div class="glass-pill seg-group" id="floor-bar" role="group" aria-label="Floor Cutaway">
       <button class="seg-btn" data-floor="exterior">Exterior</button>
@@ -54,8 +48,12 @@
       <button class="seg-btn active" data-floor="1np">1NP</button>
       <button class="seg-btn" data-floor="1pp">1PP</button>
     </div>
-    <button id="btn-devices" class="glass-pill icon-pill" title="Smart-Home Controls">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+    <div class="glass-pill seg-group" role="group" aria-label="Quick focus">
+      <button class="seg-btn focus-btn" data-view="tech" title="Technická místnost">Tech</button>
+      <button class="seg-btn focus-btn" data-view="pool" title="Symfonie pool">Pool</button>
+    </div>
+    <button id="btn-devices" class="glass-pill icon-pill" title="TV Remote · Roborock · Router · Energy · Technical overview">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
       <span>Controls</span>
     </button>
     <button id="btn-gallery" class="glass-pill icon-pill" title="Photorealistic Renders">
@@ -63,31 +61,41 @@
     </button>
   </div>
 
-  <!-- Floating Compact Devices Popover (hidden until clicked) -->
-  <div id="devices-popover" class="devices-popover hidden">
+  <!-- Inline device popover (opens on click of any 3D device) -->
+  <div id="dev-card" class="dev-card hidden"></div>
+
+  <!-- Controls drawer (hidden by default; never a permanent sidebar) -->
+  <div id="drawer" class="devices-popover hidden">
     <div class="pop-head">
       <div>
-        <div class="pop-title">Smart Home Controls</div>
-        <div class="pop-sub">Click rooms in 3D or toggle below · Demo Mode</div>
+        <div class="pop-title">Villa Controls</div>
+        <div id="drawer-sub" class="pop-sub">Click anything in 3D · Demo Mode (local bridge offline)</div>
       </div>
       <button id="pop-close" class="pop-close" aria-label="Close">✕</button>
     </div>
     <div id="live-section" class="live-section hidden">
-      <div class="pop-section-label">Live Wi-Fi Bridge</div>
+      <div class="pop-section-label">TV Remote · Roborock · Router</div>
       <div id="live-cards" class="live-cards"></div>
     </div>
-    <div class="pop-section-label">Room Lighting</div>
+    <div class="pop-section-label">Energy</div>
+    <div class="net-grid">
+      <div class="net-stat"><div class="net-stat-k">FVE solar</div><div class="net-stat-v" id="solar-kw">0.0 kW</div></div>
+      <div class="net-stat"><div class="net-stat-k">Battery</div><div class="net-stat-v" id="bat-soc">0%</div></div>
+      <div class="net-stat"><div class="net-stat-k">House load</div><div class="net-stat-v" id="load-kw">0.0 kW</div></div>
+    </div>
+    <div class="pop-section-label">Technical overview</div>
+    <div id="tech-grid" class="cam-row"></div>
+    <div class="pop-section-label">Room lighting</div>
     <div id="lights-grid" class="device-grid"></div>
-    <div class="pop-section-label">Connected Devices</div>
+    <div class="pop-section-label">Connected devices</div>
     <div id="devices-grid" class="device-grid"></div>
-    <div class="pop-section-label">Quick Views</div>
+    <div class="pop-section-label">Quick views</div>
     <div class="cam-row">
-      <button class="cam-chip" data-cam="cutaway1np">1NP Dollhouse</button>
       <button class="cam-chip" data-cam="exterior">SW Exterior</button>
       <button class="cam-chip" data-cam="entrance">North Entrance</button>
-      <button class="cam-chip" data-cam="cutaway2np">2NP Master</button>
       <button class="cam-chip" data-cam="pool">Symfonie Pool</button>
       <button class="cam-chip" data-cam="greenroof">Green Roof Spa</button>
+      <button class="cam-chip" data-cam="tech">Technická místnost</button>
     </div>
   </div>
 
@@ -95,26 +103,19 @@
   <div class="bottom-dock">
     <div class="glass-pill dock-bar">
       <div class="mood-group" id="mood-bar">
-        <button class="mood-btn" data-mood="reading">
-          <span class="mood-dot" style="background:#f5c57a"></span>Reading
-        </button>
-        <button class="mood-btn" data-mood="work">
-          <span class="mood-dot" style="background:#eef4ff"></span>Work
-        </button>
-        <button class="mood-btn" data-mood="movie">
-          <span class="mood-dot" style="background:#6c8eff"></span>Movie
-        </button>
-        <button class="mood-btn active" data-mood="evening">
-          <span class="mood-dot" style="background:#ff9f43"></span>Evening
-        </button>
-        <button class="mood-btn" data-mood="morning">
-          <span class="mood-dot" style="background:#ffd89b"></span>Morning
-        </button>
+        <button class="mood-btn" data-mood="morning"><span class="mood-dot" style="background:#ffd89b"></span>Morning</button>
+        <button class="mood-btn" data-mood="day"><span class="mood-dot" style="background:#eef4ff"></span>Day</button>
+        <button class="mood-btn active" data-mood="evening"><span class="mood-dot" style="background:#ff9f43"></span>Evening</button>
+        <button class="mood-btn" data-mood="movie"><span class="mood-dot" style="background:#6c8eff"></span>Movie</button>
+        <button class="mood-btn" data-mood="away"><span class="mood-dot" style="background:#8a94a3"></span>Away</button>
       </div>
       <div class="dock-divider"></div>
       <div class="quick-actions">
         <button id="qa-garage" class="qa-btn" title="Toggle CAME Garage Door">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 10.5 12 4l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z"/><path d="M7 21v-8h10v8M7 16h10"/></svg>
+        </button>
+        <button id="qa-pool" class="qa-btn" title="Toggle Pool LEDs">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M2 17c2.5 0 2.5-1.6 5-1.6s2.5 1.6 5 1.6 2.5-1.6 5-1.6 2.5 1.6 5 1.6M2 21c2.5 0 2.5-1.6 5-1.6s2.5 1.6 5 1.6 2.5-1.6 5-1.6 2.5 1.6 5 1.6M8 13V6a2 2 0 0 1 4 0M14 13V6a2 2 0 0 1 4 0"/></svg>
         </button>
         <button id="qa-roborock" class="qa-btn" title="Toggle Roborock Vacuum">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="10" r="2.2"/><path d="M9 15.5h6" stroke-linecap="round"/></svg>
