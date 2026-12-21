@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js';
 import { showToast } from './ui.js';
 import { bridgeState, sendBridgeCommand, pollBridge, initBridge, renderBridgeUI } from './bridge.js';
@@ -301,7 +302,7 @@ const roomLights = {
   entrance:   makeRoomLight(0xffb463,  9.0, [8.4, -0.60, -3.0]),
   tech:       makeRoomLight(0xd5e6ff,  8.0, [13.5, -0.9, -5.3]),
   pool:       makeRoomLight(0x2cd8ff, 14.0, [16.0, 0.45, -13.2]),
-  jacuzzi:    makeRoomLight(0x42e8ff,  8.5, [14.1, 0.75, -2.1]),
+  jacuzzi:    makeRoomLight(0x42e8ff,  8.5, [14.0, 0.95, -2.1]),
 };
 const saunaLamp = makeRoomLight(0xff9a45, 5.5, [1.0, -1.85, -5.0]);   // warm cedar glow inside the 1PP sauna cabin (no shadows)
 const bollardLights = [
@@ -364,6 +365,7 @@ let furnRefs = null, techRefs = null, spaRefs = null;
 let meadowGroup = null, hillsGroup = null;
 let fireBase = 0;
 let cutaway = null;
+let schedulePinsFn = null;   // set by the pin layer (declared early: setFloor() may run before the pin code initialises)
 let poolEnclosure = [];
 let poolCoverFrac = 0;
 let valveFrac = 0;
@@ -385,6 +387,11 @@ const CAM_VIEWS = {
   pool:       { pos: [26.0, 10.5, -23.5], tgt: [15.5, 0.4, -12.8], floor: 'exterior' },
   entrance:   { pos: [21.5, 10.5,  19.5], tgt: [8.5, 0.2,  1.2],   floor: 'exterior' },
   spa:        { pos: [9.5, 2.6, -8.2], tgt: [1.6, -1.9, -3.4], floor: '1pp' },
+  living:     { pos: [13.5,  7.8, -17.5], tgt: [3.4,  0.8, -8.3],  floor: '1np' },
+  kitchen:    { pos: [18.0,  7.0, -11.0], tgt: [9.6,  0.9, -3.0],  floor: '1np' },
+  master:     { pos: [18.5, 10.5, -14.5], tgt: [9.0,  3.6, -6.5],  floor: '2np' },
+  garage:     { pos: [21.0,  3.4,  17.0], tgt: [12.5, -1.8,  4.0], floor: 'exterior' },
+  jacuzzi:    { pos: [22.5,  6.0,  -9.5], tgt: [14.0,  0.7, -2.1], floor: 'exterior' },
   greenroof:  { pos: [25.0,  9.5,  -4.5], tgt: [13.5, 1.2, -4.5],  floor: 'exterior' },
 };
 
@@ -419,6 +426,7 @@ function setFloor(floor, moveCam = true) {
   if (hillsGroup) hillsGroup.visible = !basement;
   if (basementGround) basementGround.visible = basement;
   if (cutaway) cutaway.setMode(floor);
+  if (schedulePinsFn) schedulePinsFn();
   document.querySelectorAll('#floor-bar .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.floor === floor));
   if (moveCam) {
     const v = CAM_VIEWS[floor];
@@ -550,6 +558,9 @@ function setMood(mood) {
 // ============================================================
 const gltfLoader = new GLTFLoader();
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath('./vendor/draco/');
+gltfLoader.setDRACOLoader(dracoLoader);
 const loaderEl = document.getElementById('loader');
 const loaderSub = document.getElementById('loader-sub');
 function upgradeMaterial(mat) {
@@ -898,7 +909,6 @@ async function populateAssets() {
   landGroup.clear();
   bakedLand.children.slice().forEach((c) => landGroup.add(c));
 
-  // AMG GT 63 loaded after buildFurnishing() initializes brandedLoader
   // Roborock in the living room
   roborockObj = buildRobot();
   roborockObj.position.set(5.1, 0.015, -7.8);
@@ -916,9 +926,9 @@ async function populateAssets() {
   furnRefs = furn.refs;
   furn.pickables.forEach((p) => pickables.push(p));
   glowRefs = furnRefs.glows;
-  // Silver Mercedes-AMG GT 63 4MATIC+ parked on the OPEN concrete-paver bay left of the garage (nose north / outward, wheels flush on Y -2.70)
-  loadBrandedGLB('./models/branded/amg_gt63.glb', scene, {
-    x: 5.5, y: -2.70, z: 11.5, rotY: 0, targetSize: 4.71, floorTag: 'exterior', dev: 'ev', pickables,
+  // Studio-quality Ferrari parked INSIDE the garage (X 9.6..15.5, door at Z 7.55): nose points outward (+Z) toward the CAME door, wheels flush on Y -2.70
+  loadBrandedGLB('./models/branded/ferrari.glb', groups.Floor_1PP || scene, {
+    x: 12.50, y: -2.70, z: 3.65, rotY: Math.PI, targetSize: 4.52, envMapIntensity: 0.85, floorTag: '1pp', dev: 'ev', pickables,
   });
   // flush paver driveway + guest bay + walkway (above the carved lawn, always visible incl. the basement view)
   const driveway = buildDriveway((mat) => emissiveMats.warm.push(mat));
@@ -941,6 +951,7 @@ async function populateAssets() {
 
   // cache everything the render loop needs (no traverse in animate)
   sceneReady = true;
+  if (schedulePinsFn) schedulePinsFn();
   markShadowDirty();
   applyLighting();
   requestRender();
@@ -1154,10 +1165,11 @@ const cardUI = createCardUI({
   onCardClose: () => requestRender(),
 });
 
+const devCardEl = document.getElementById('dev-card');
 function openDevice(id, x = window.innerWidth * 0.75, y = window.innerHeight * 0.4) {
   if (!id) return false;
   const ok = cardUI.open(id, x, y);
-  if (ok) closeDrawer();
+  if (ok) { closeDrawer(); devCardEl.style.left = devCardEl.style.top = ''; }
   requestRender();
   return ok;
 }
@@ -1194,12 +1206,13 @@ function buildDrawerGrids() {
 function updateUIState() {
   const counted = DEVICES.filter((d) => d.cat !== 'tech');
   const onCount = counted.filter((d) => d.on && circuitOn(d)).length;
-  hudSet(document.getElementById('active-count'), `${onCount} of ${counted.length} on`);
+  hudSet(document.getElementById('active-count'), `${onCount} of ${counted.length} on · ${SYS.heatpump.target.toFixed(1)}°C · ${cardUI.totalKw().toFixed(1)} kW`);
   document.getElementById('qa-garage').classList.toggle('active', devMap.garageDoor.on);
   document.getElementById('qa-roborock').classList.toggle('active', devMap.roborock.on);
   document.getElementById('qa-tv').classList.toggle('active', devMap.tv.on);
   document.getElementById('qa-pool').classList.toggle('active', devMap.pool.on);
   document.getElementById('qa-alllights').classList.toggle('active', DEVICES.some((d) => d.cat === 'light' && d.on));
+  if (schedulePinsFn) schedulePinsFn();
   const loadEl = document.getElementById('load-kw');
   hudSet(loadEl, cardUI.totalKw().toFixed(1) + ' kW');
   if (!drawerEl.classList.contains('hidden') || !buildDrawerGrids.done) { buildDrawerGrids(); buildDrawerGrids.done = true; }
@@ -1383,8 +1396,116 @@ function getFPS() {
   return Math.round((1000 / (sum / frameCount)) * 10) / 10;
 }
 
+
+// ============================================================
+// ROOM QUICK-JUMP BAR + ANDON-STYLE 3D DEVICE PINS
+// ============================================================
+const ROOM_VIEWS = { living: 'living', kitchen: 'kitchen', master: 'master', spa: 'spa', garage: 'garage', tech: 'tech', pool: 'pool', jacuzzi: 'jacuzzi' };
+function focusRoom(key) {
+  const view = ROOM_VIEWS[key];
+  if (!view) return false;
+  cardUI.close(); closeDrawer();
+  setView(view);
+  if (key === 'garage' && !devMap.garageDoor.on) toggleDevice('garageDoor');   // open the CAME door so the Ferrari is visible
+  document.querySelectorAll('#room-bar .room-btn').forEach((b) => b.classList.toggle('active', b.dataset.room === key));
+  updateUIState(); schedulePins();
+  return true;
+}
+document.querySelectorAll('#room-bar .room-btn').forEach((b) => b.addEventListener('click', () => focusRoom(b.dataset.room)));
+
+const ICONS = {
+  bulb: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3Z', flame: 'M12 3c1 4 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-5 1-9Z',
+  tv: 'M3 5h18v12H3zM8 21h8', cook: 'M6 3v8M10 3v8M8 11v10M17 3c-2 2-2 6 0 8v10', bot: 'M4 12a8 8 0 0 1 16 0v4H4zM9 10h6', bed: 'M3 18V7M3 14h18v4M21 14v-3a3 3 0 0 0-3-3h-7v6',
+  bath: 'M4 12h16v3a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4zM7 12V6a2 2 0 0 1 4 0', desk: 'M3 10h18M5 10v9M19 10v9M9 6h6v4H9z', heat: 'M12 3v18M5 8h14M5 16h14', car: 'M3 15v-3l2-5h14l2 5v3zM7 15v3M17 15v3',
+  wave: 'M2 10c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2M2 16c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2', sauna: 'M5 20V9l7-5 7 5v11zM9 16h6', tech: 'M5 4h14v6H5zM5 14h14v6H5zM8 7h.01M8 17h.01',
+};
+const jitterless = (v, d = 0) => Number(v).toFixed(d);
+const PIN_DEFS = [
+  { f: 'exterior', id: 'garageDoor', label: 'Garage', icon: 'car', p: [12.5, 1.9, 7.6], on: () => devMap.garageDoor.on, rd: () => (devMap.garageDoor.on ? 'Open' : 'Closed') },
+  { f: 'exterior', id: 'jacuzzi', label: 'Jacuzzi', icon: 'wave', p: [14.0, 1.5, -2.1], rd: () => jitterless(SYS.jacuzzi.target, 0) + ' °C' },
+  { f: 'exterior', id: 'pool', label: 'Pool', icon: 'wave', p: [18.0, 0.9, -12.5], rd: () => jitterless(SYS.pool.temp, 0) + ' °C' },
+  { f: '1np', id: 'living', label: 'Living', icon: 'bulb', p: [3.2, 1.8, -8.6] },
+  { f: '1np', id: 'fireplace', label: 'Tulikivi Fire', icon: 'flame', p: [6.9, 1.6, -8.7] },
+  { f: '1np', id: 'tv', label: 'LG OLED TV', icon: 'tv', p: [3.2, 1.3, -6.3] },
+  { f: '1np', id: 'kitchen', label: 'Kitchen', icon: 'cook', p: [9.6, 1.9, -2.8] },
+  { f: '1np', id: 'dining', label: 'Dining', icon: 'bulb', p: [9.5, 1.7, -6.2] },
+  { f: '1np', id: 'roborock', label: 'Roborock', icon: 'bot', p: [5.1, 0.5, -7.8], rd: () => (devMap.roborock.on ? 'Cleaning' : 'Docked') },
+  { f: '2np', id: 'master', label: 'Master Suite', icon: 'bed', p: [8.6, 4.5, -6.5] },
+  { f: '2np', id: 'bath2np', label: '2NP Bath', icon: 'bath', p: [1.2, 4.3, -3.9] },
+  { f: '2np', id: 'study', label: 'Study', icon: 'desk', p: [5.6, 4.3, -9.3] },
+  { f: '1pp', id: 'sauna', label: 'Harvia Sauna', icon: 'sauna', p: [1.0, -0.4, -5.05], rd: () => Math.round(devMap.sauna.on ? SYS.sauna.temp : SYS.sauna.temp) + ' °C' },
+  { f: '1pp', id: 'heatpump', label: 'IVT Heat Pump', icon: 'heat', p: [12.15, -0.6, -4.3], rd: () => (devMap.heatpump.on ? '38 °C' : 'Off') },
+  { f: '1pp', id: 'garageDoor', label: 'Garage', icon: 'car', p: [12.5, -0.4, 5.0], on: () => devMap.garageDoor.on, rd: () => (devMap.garageDoor.on ? 'Open' : 'Closed') },
+  { f: '1pp', id: 'poolTech', label: 'Pool Tech', icon: 'tech', p: [14.3, -0.6, -8.35] },
+];
+const pinLayer = document.getElementById('pin-layer');
+let pinsVisible = true, pinsActiveFloor = null;
+const pinEls = PIN_DEFS.map((d) => {
+  const el = document.createElement('button');
+  el.className = 'pin'; el.hidden = true; el.type = 'button';
+  el.innerHTML = `<span class="pin-in"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[d.icon]}"/></svg><span class="pin-name">${d.label}</span><span class="pin-dot"></span><span class="pin-rd"></span></span>`;
+  el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const r = el.getBoundingClientRect();
+    if (!openDevice(d.id, r.left, r.top)) return;
+    const w = 300, x = Math.min(window.innerWidth - w - 12, Math.max(12, r.right + 10));
+    devCardEl.style.left = x + 'px';
+    devCardEl.style.top = Math.max(70, Math.min(window.innerHeight - 340, r.top - 20)) + 'px';
+  });
+  pinLayer.appendChild(el);
+  return { d, el, dot: el.querySelector('.pin-dot'), rd: el.querySelector('.pin-rd'), lastTxt: null, lastOn: null, vis: false };
+});
+const _pv = new THREE.Vector3();
+function updatePinState() {
+  for (const P of pinEls) {
+    if (!P.vis) continue;
+    const dev = devMap[P.d.id];
+    const on = P.d.on ? P.d.on() : !!(dev && dev.on);
+    if (on !== P.lastOn) { P.lastOn = on; P.el.classList.toggle('on', on); P.el.classList.toggle('cyan', !!(dev && dev.cyan)); P.el.classList.toggle('amber', !!(dev && dev.cat === 'light')); }
+    const txt = P.d.rd ? P.d.rd() : '';
+    if (txt !== P.lastTxt) { P.lastTxt = txt; P.rd.textContent = txt; P.rd.hidden = !txt; }
+  }
+}
+let pinTimer = null, pinLast = 0;
+function projectPins() {
+  pinTimer = null; pinLast = performance.now();
+  const show = pinsVisible && sceneReady;
+  camera.updateMatrixWorld();
+  const W = window.innerWidth, H = window.innerHeight;
+  for (const P of pinEls) {
+    const want = show && P.d.f === currentFloor;
+    if (!want) { if (P.vis) { P.vis = false; P.el.hidden = true; } continue; }
+    _pv.set(...P.d.p).project(camera);
+    const inView = _pv.z < 1 && Math.abs(_pv.x) < 1.05 && Math.abs(_pv.y) < 1.05;
+    if (!inView) { if (P.vis) { P.vis = false; P.el.hidden = true; } continue; }
+    if (!P.vis) { P.vis = true; P.el.hidden = false; P.lastOn = null; P.lastTxt = null; }
+    P.el.style.transform = `translate3d(${Math.round((_pv.x * 0.5 + 0.5) * W)}px, ${Math.round((-_pv.y * 0.5 + 0.5) * H)}px, 0)`;
+  }
+  updatePinState();
+}
+// throttled (~30 Hz) and ONLY driven by camera 'change' / floor / device state changes - never by the render loop
+function schedulePins() {
+  if (pinTimer !== null) return;
+  pinTimer = setTimeout(projectPins, Math.max(0, 33 - (performance.now() - pinLast)));
+}
+schedulePinsFn = schedulePins;
+controls.addEventListener('change', schedulePins);
+window.addEventListener('resize', schedulePins);
+setInterval(() => { if (pinsVisible && !document.hidden) updatePinState(); }, 1500);   // live readings (text only, no layout when unchanged)
+function setPinsVisible(v) {
+  pinsVisible = !!v;
+  document.getElementById('btn-pins').classList.toggle('active', pinsVisible);
+  pinLayer.classList.toggle('hidden', !pinsVisible);
+  schedulePins();
+}
+document.getElementById('btn-pins').addEventListener('click', () => setPinsVisible(!pinsVisible));
+
 // Automated verification hooks
 window.__villaDebug = {
+  focusRoom,
+  setGarageOpen: (f) => { devMap.garageDoor.on = f > 0.5; garageDoorOpenFrac = f; SYS.garage.frac = f; if (garageDoor) garageDoor.setOpen(f); markShadowDirty(); renderer.render(scene, camera); },
+  setPinsVisible,
+  getPins: () => pinEls.filter((P) => P.vis).map((P) => P.d.id),
   getScene: () => scene,
   THREE,
   getFPS,

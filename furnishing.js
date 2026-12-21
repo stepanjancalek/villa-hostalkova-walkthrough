@@ -37,14 +37,16 @@ function loadBrandedProto(url) {
   return brandedCache.get(url);
 }
 export async function loadBrandedGLB(url, parent, o = {}) {
-  const { x = 0, y = 0, z = 0, rotY = 0, targetSize = null, floorTag = null, dev = null, pickables = null, onLoaded = null } = o;
+  const { x = 0, y = 0, z = 0, rotY = 0, targetSize = null, targetDims = null, envMapIntensity = null, floorTag = null, dev = null, pickables = null, onLoaded = null } = o;
   const proto = await loadBrandedProto(url);
   if (!proto) return null;
   const { box } = proto, size = box.getSize(new THREE.Vector3());
   const s = targetSize ? targetSize / Math.max(size.x, size.y, size.z) : 1;
+  const sv = targetDims ? new THREE.Vector3(targetDims[0] / size.x, targetDims[1] / size.y, targetDims[2] / size.z) : new THREE.Vector3(s, s, s);
   const inner = proto.scene.clone(true);
-  inner.scale.setScalar(s);
-  inner.position.set(-(box.min.x + box.max.x) / 2 * s, -box.min.y * s, -(box.min.z + box.max.z) / 2 * s);
+  inner.scale.copy(sv);
+  inner.position.set(-(box.min.x + box.max.x) / 2 * sv.x, -box.min.y * sv.y, -(box.min.z + box.max.z) / 2 * sv.z);
+  if (envMapIntensity != null) inner.traverse((n) => { if (n.isMesh && n.material) (Array.isArray(n.material) ? n.material : [n.material]).forEach((m) => { if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) m.envMapIntensity = envMapIntensity; }); });
   const wrap = new THREE.Group();
   wrap.name = 'Branded_' + url.split('/').pop().replace('.glb', '');
   wrap.add(inner); wrap.position.set(x, y, z); wrap.rotation.y = rotY;
@@ -381,9 +383,9 @@ export async function buildFurnishing(ctx) {
   books(b1, 4.1, 0.42, -6.43, 0.3); vase(b1, 2.3, 0.42, -6.5, 0.8, MAT.clay);
   // Tulikivi Siera soapstone stove (L-shaped wrap-around glass firebox faces the room) + animated flame / ember light
   B('tulikivi_siera.glb', f1, '1np', {
-    x: 7.1, y: F1NP, z: -8.72, rotY: -PI / 2, dev: 'fireplace',
+    x: 7.00, y: F1NP, z: -8.72, rotY: PI / 2, dev: 'fireplace',
     onLoaded: (w) => {
-      const flame = new THREE.Group(); flame.name = 'Tulikivi_Flame'; flame.position.set(0.0, 0.42, 0.04);
+      const flame = new THREE.Group(); flame.name = 'Tulikivi_Flame'; flame.position.set(-0.04, 0.56, -0.06);
       const fm = (c, op) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
       const tongue = (r, h, c, op, x, z) => { const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 8, 1, true), fm(c, op)); m.position.set(x, h / 2, z); m.userData.h = h; m.userData.ph = x * 17 + z * 31; flame.add(m); };
       tongue(0.075, 0.3, 0xff5a12, 0.85, 0, 0); tongue(0.055, 0.22, 0xffa530, 0.9, 0.07, 0.03); tongue(0.05, 0.2, 0xffb83c, 0.9, -0.07, -0.02); tongue(0.032, 0.14, 0xffe08a, 0.95, 0.01, 0.05);
@@ -486,11 +488,11 @@ export async function buildFurnishing(ctx) {
   // 2NP (y=3.1) — Master 37.5 m² (2.04) · Bedroom 2.02 · Study 2.03 · Luxury bath 2.06
   // ====================================================================================================
   const f2 = floors.Floor_2NP;
-  // ---- 2.04 Master suite (X 7.6..11.2, Z -10.2..-1.0): king platform bed, headboard on the west partition -------------
-  B('bed_cazarina.glb', f2, '2np', { x: 8.95, y: F2NP, z: -6.5, rotY: PI / 2, targetSize: 2.25 });                 // Cazarina ANDRIA, headboard on the west partition
-  floatNightstand(b2.at(7.9, F2NP, -8.15, PI / 2), MAT.walnut); floatNightstand(b2.at(7.9, F2NP, -4.85, PI / 2), MAT.walnut);
-  B('louispoulsen_ph.glb', f2, '2np', { x: 7.9, y: F2NP + 0.56, z: -8.15, dev: 'master' }); B('louispoulsen_ph.glb', f2, '2np', { x: 7.9, y: F2NP + 0.56, z: -4.85, dev: 'master' });
-  rug(b2, MAT.rugWool, 9.4, F2NP, -6.5, 3.6, 3.0);
+  // ---- 2.04 Master suite (X 7.45..11.85, Z -11.55..-1.05): FULL European King (2.10 x 2.24 m), headboard DEAD FLUSH against West wall X=7.45 ----
+  platformBed(b2.at(8.62, F2NP, -6.5, PI / 2), 2.10, 2.24, { throwM: MAT.linenTaupe, headMat: MAT.linen, wideHead: 1.4, headH: 1.24 });
+  floatNightstand(b2.at(7.72, F2NP, -8.10, PI / 2), MAT.walnut); floatNightstand(b2.at(7.72, F2NP, -4.90, PI / 2), MAT.walnut);
+  B('louispoulsen_ph.glb', f2, '2np', { x: 7.72, y: F2NP + 0.56, z: -8.10, dev: 'master' }); B('louispoulsen_ph.glb', f2, '2np', { x: 7.72, y: F2NP + 0.56, z: -4.90, dev: 'master' });
+  rug(b2, MAT.rugWool, 9.0, F2NP, -6.5, 3.8, 3.2);
   // reading lounge chair + side table by the 3 continuous West windows
   loungeChair(b2.at(11.0, F2NP, -9.0, PI * 0.5 + 0.35)); b2.cyl(MAT.bronze, 0.2, 0.03, 11.35, F2NP + 0.5, -8.0, 28); b2.cyl(MAT.charcoal, 0.02, 0.5, 11.35, F2NP + 0.25, -8.0, 8);
   // sleek low knee-wall credenza under the 35-deg north roof slope (height 0.78m -> ZERO roof protrusion!)
@@ -502,11 +504,11 @@ export async function buildFurnishing(ctx) {
   }
   stemLamp(f2, 'master', 11.15, F2NP, -4.6);
   glow('master', f2, 9.6, F2NP, -6.8, 7.5, 0xffb86b);
-  // ---- 2.02 Bedroom 2: modern platform bed, headboard on the study partition (east side) ---------------------------------
-  B('bed_cazarina.glb', f2, '2np', { x: 2.35, y: F2NP, z: -8.8, rotY: -PI / 2, targetSize: 2.25 });
-  floatNightstand(b2.at(3.28, F2NP, -7.7, -PI / 2)); B('louispoulsen_ph.glb', f2, '2np', { x: 3.28, y: F2NP + 0.56, z: -7.7, dev: 'bedroom2' });
-  floatNightstand(b2.at(3.28, F2NP, -9.9, -PI / 2));
-  rug(b2, MAT.rugSage, 1.7, F2NP, -8.8, 2.6, 2.2);
+  // ---- 2.02 Bedroom 2: full Queen platform bed (1.80 x 2.15 m), headboard DEAD FLUSH against East partition X=3.58 ----
+  platformBed(b2.at(2.46, F2NP, -8.8, -PI / 2), 1.80, 2.15, { throwM: MAT.sage, headMat: MAT.taupe, wideHead: 0.9 });
+  floatNightstand(b2.at(3.32, F2NP, -7.55, -PI / 2)); B('louispoulsen_ph.glb', f2, '2np', { x: 3.32, y: F2NP + 0.56, z: -7.55, dev: 'bedroom2' });
+  floatNightstand(b2.at(3.32, F2NP, -10.05, -PI / 2));
+  rug(b2, MAT.rugSage, 2.1, F2NP, -8.8, 2.8, 2.4);
   tallWardrobe(b2.at(0.3, F2NP, -7.0, PI / 2), 1.3, 2.1, 0.5, MAT.oak, 3);
   glow('bedroom2', f2, 1.6, F2NP, -8.6, 4.2, 0xffb060);
   // ---- 2.03 Study / kids: floating oak desk, curved monitor, desk_lamp_arm_01, ergonomic chair ----------------------------
@@ -567,7 +569,7 @@ export async function buildFurnishing(ctx) {
     const coil = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 120, 0.011, 6), MAT.black); wb.add(coil);
     const holster = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.14, 0.1, 2, 0.02), MAT.charcoal); holster.position.set(-0.07, -0.34, 0.12); wb.add(holster);
   }
-  const evRing = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.03, 8, 64).rotateX(PI / 2), evMat); evRing.position.set(5.5, F1PP + 0.03, 11.5); evRing.scale.set(1, 1, 1.9); evRing.userData.dev = 'ev';
+  const evRing = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.012, 8, 64).rotateX(PI / 2), evMat); evRing.position.set(12.50, F1PP + 0.018, 3.65); evRing.scale.set(0.8, 1, 1.9); evRing.userData.dev = 'ev';
   f0.add(evRing); pickables.push(evRing); refs.evRing = evRing;
   glow('garage', f0, 12.6, F1PP, 3.5, 9.0, 0xffe0b2);
   glow('tech', f0, 13.5, F1PP, -5.2, 4.5, 0x9fc8ff);
@@ -578,20 +580,64 @@ export async function buildFurnishing(ctx) {
   // Green-roof sun deck: Jacuzzi 5-jet GLB in the recessed pit (X 13.05..15.15, Z -3.15..-1.05) with an animated warm-blue water
   // surface + soft underwater glow. All of it is parented to Group_GreenRoof so it hides with the roof in the 1PP cutaway.
   const roof = floors.Group_GreenRoof || scene;
-  const JX = 14.1, JZ = -2.1, JY = 0.16;
-  B('jacuzzi_5jet.glb', roof, 'exterior', { x: JX, y: JY, z: JZ, targetSize: 2.05, dev: 'jacuzzi' });
+  const JX = 14.0, JZ = -2.1, JY = 0.20;
+  // Freestanding above-ground Jacuzzi J-355 Outdoor Spa (2.20 x 2.20 x 0.94 m): thermo-cedar slatted cabinet, anthracite pilasters, pearl acrylic rim
+  const tub = new THREE.Group(); tub.name = 'Jacuzzi_J355'; tub.position.set(JX, JY, JZ); tub.userData.dev = 'jacuzzi'; tub.userData.brand = 'Jacuzzi J-355 Outdoor Spa';
+  {
+    const bj = new Batch();
+    const cedar = std(0xffffff, 0.72, 0, { map: oakTexture('#6b4a30', '#4a311e', '#8a6444', 1) });
+    const anth = std(0x2c2f33, 0.35, 0.7), pearl = std(0xf4f6f6, 0.16, 0.05, { envMapIntensity: 0.9 }), shell = std(0xdfeaee, 0.2, 0.05);
+    const led = new THREE.MeshStandardMaterial({ color: 0x2a1c0c, emissive: 0xffb45e, emissiveIntensity: 2.6 }); registerWarm(led);
+    bj.box(MAT.black, 2.04, 0.1, 2.04, 0, 0.05, 0);                                                   // plinth shadow gap
+    for (let i = 0; i < 11; i++) {                                                                     // horizontal cedar slats on all 4 sides
+      const y = 0.12 + i * 0.066;
+      for (const sd of [-1, 1]) { bj.rbox(cedar, 1.86, 0.054, 0.05, 0, y, sd * 1.075, 0, 0.012); bj.rbox(cedar, 0.05, 0.054, 1.86, sd * 1.075, y, 0, 0, 0.012); }
+    }
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      bj.rbox(anth, 0.17, 0.86, 0.17, sx * 1.015, 0.43, sz * 1.015, 0, 0.02);                          // corner pilaster
+      bj.box(led, 0.012, 0.6, 0.012, sx * 1.1, 0.43, sz * 1.02);                      // warm LED accent strip
+    }
+    // sculpted rounded pearl rim (thick, beveled) + recessed basin
+    for (const sd of [-1, 1]) { bj.rbox(pearl, 2.2, 0.1, 0.2, 0, 0.89, sd * 1.0, 0, 0.045); bj.rbox(pearl, 0.2, 0.1, 1.8, sd * 1.0, 0.89, 0, 0, 0.045); }
+    bj.box(shell, 1.8, 0.02, 1.8, 0, 0.3, 0);                                                          // basin floor
+    for (const sd of [-1, 1]) { bj.box(shell, 1.8, 0.62, 0.02, 0, 0.6, sd * 0.9); bj.box(shell, 0.02, 0.62, 1.8, sd * 0.9, 0.6, 0); }
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      bj.rbox(shell, 0.66, 0.34, 0.66, sx * 0.57, 0.47, sz * 0.57, 0, 0.12);                            // corner lounge seat
+    }
+    bj.finish(tub, true);
+  }
+  {
+    const pillow = std(0x3a3d42, 0.8), chrome = std(0xdfe3e6, 0.12, 1), glass = std(0x0c1014, 0.2, 0.2);
+    // (headrest pillows are simple dark rounded blocks on the rim, one per corner seat)
+    const bp = new Batch();
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) bp.rbox(pillow, 0.3, 0.12, 0.12, sx * 0.6, 0.97, sz * 0.86, 0, 0.04);
+    // chrome jets on the basin walls
+    for (const sd of [-1, 1]) for (let i = -2; i <= 2; i++) { bp.cylR(chrome, 0.026, 0.02, i * 0.28, 0.5, sd * 0.89, 12, PI / 2); bp.cylR(chrome, 0.026, 0.02, sd * 0.89, 0.62, i * 0.28, 12, 0, 0, PI / 2); }
+    bp.rbox(glass, 0.26, 0.012, 0.14, 0.0, 0.945, 1.02, 0, 0.004);                                       // digital touch keypad on the rim
+    bp.box(cyanMat, 0.16, 0.004, 0.03, 0.0, 0.953, 1.02);
+    bp.finish(tub, true);
+  }
+  roof.add(tub); pickables.push(tub);
+  {  // 2-tier thermo-cedar entry steps on the west (deck approach) side
+    const bs = new Batch();
+    const cedar2 = std(0xffffff, 0.72, 0, { map: oakTexture('#6b4a30', '#4a311e', '#8a6444', 1) });
+    bs.rbox(cedar2, 0.5, 0.26, 1.2, 12.65, JY + 0.13, JZ, 0, 0.015);
+    bs.rbox(cedar2, 0.46, 0.52, 1.0, 12.65 + 0.2, JY + 0.26, JZ, 0, 0.015);
+    for (let i = 0; i < 4; i++) bs.box(MAT.black, 0.5, 0.006, 0.006, 12.4 + 0.0, JY + 0.1, JZ - 0.45 + i * 0.3);
+    bs.finish(roof, true);
+  }
   const rip = canvasTex(256, (g, sz) => {
     g.fillStyle = '#7fd8ff'; g.fillRect(0, 0, sz, sz); g.lineCap = 'round';
     for (let i = 0; i < 70; i++) { const x = rnd(0, sz), y = rnd(0, sz), r = rnd(6, 26); g.strokeStyle = Math.random() < 0.5 ? '#d9f6ff' : '#3d9fd1'; g.globalAlpha = rnd(0.2, 0.55); g.lineWidth = rnd(1, 2.5); wrapDraw(sz, x, y, r, (px, py) => { g.beginPath(); g.arc(px, py, r, rnd(0, 6), rnd(0, 6) + 2.2); g.stroke(); }); }
     g.globalAlpha = 1;
   }, 2.2, true, 4);
-  const jacWater = new THREE.Mesh(new THREE.CircleGeometry(0.8, 40).rotateX(-PI / 2),
-    new THREE.MeshBasicMaterial({ map: rip, color: 0x4fb7e8, transparent: true, opacity: 0.62, depthWrite: false }));
-  jacWater.position.set(JX, JY + 0.58, JZ); jacWater.renderOrder = 2; jacWater.userData.dev = 'jacuzzi'; roof.add(jacWater); pickables.push(jacWater); refs.jacWater = jacWater;
-  const jacGlow = new THREE.Mesh(new THREE.CircleGeometry(0.66, 32).rotateX(-PI / 2),
+  const jacWater = new THREE.Mesh(new THREE.PlaneGeometry(1.76, 1.76).rotateX(-PI / 2),
+    new THREE.MeshBasicMaterial({ map: rip, color: 0x4fb7e8, transparent: true, opacity: 0.86, depthWrite: false }));
+  jacWater.position.set(JX, JY + 0.82, JZ); jacWater.renderOrder = 2; jacWater.userData.dev = 'jacuzzi'; roof.add(jacWater); pickables.push(jacWater); refs.jacWater = jacWater;
+  const jacGlow = new THREE.Mesh(new THREE.CircleGeometry(0.8, 32).rotateX(-PI / 2),
     new THREE.MeshBasicMaterial({ color: 0x42e8ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
-  jacGlow.position.set(JX, JY + 0.3, JZ); jacGlow.renderOrder = 1; roof.add(jacGlow); refs.jacGlow = jacGlow;
-  const jacuzziRing = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.012, 6, 40).rotateX(PI / 2), cyanMat); jacuzziRing.position.set(JX, JY + 0.6, JZ);
+  jacGlow.position.set(JX, JY + 0.48, JZ); jacGlow.renderOrder = 1; roof.add(jacGlow); refs.jacGlow = jacGlow;
+  const jacuzziRing = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.012, 6, 40).rotateX(PI / 2), cyanMat); jacuzziRing.position.set(JX, JY + 0.83, JZ);
   jacuzziRing.userData.dev = 'jacuzzi'; roof.add(jacuzziRing); pickables.push(jacuzziRing); refs.jacuzziRing = jacuzziRing;
   glow('jacuzzi', roof, JX, 0.2, JZ, 5.0, 0x42e8ff);
   // two branded spa loungers on the sun deck

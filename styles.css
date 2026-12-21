@@ -373,10 +373,34 @@ html, body {
 .cc-chip:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
 .cc-note { font-size: 11px; color: rgba(255, 255, 255, 0.5); padding: 6px 0 0; }
 @media (max-width: 720px) {
-  .dev-card.left, .dev-card.right { left: 10px; right: 10px; width: auto; top: auto; bottom: 84px; max-height: 50vh; }
+  .dev-card.left, .dev-card.right { left: 10px !important; right: 10px; width: auto; top: auto !important; bottom: 120px; max-height: 50vh; }
 }
 
 /* 60FPS-PERF-CONTAINMENT */
 .hud-top, .hud-bottom, .cc-card, .drawer, .hud-pill, .scene-bar {
   contain: layout style;
 }
+
+/* ---- Room quick-jump bar (dark glass, no blur) ---- */
+.room-bar { position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); z-index: 20; padding: 4px; gap: 2px; max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none; }
+.room-bar::-webkit-scrollbar { display: none; }
+.room-btn { border: none; background: transparent; color: rgba(255, 255, 255, 0.72); padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; font-family: inherit; }
+.room-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.room-btn.active { background: rgba(108, 200, 255, 0.22); color: #d6f0ff; }
+#btn-pins.active { background: rgba(108, 200, 255, 0.2); color: #cfeeff; }
+
+/* ---- 3D device pins: opaque-ish dark glass, positioned via translate3d only ---- */
+.pin-layer { position: fixed; inset: 0; z-index: 15; pointer-events: none; overflow: hidden; contain: layout style; }
+.pin-layer.hidden { display: none; }
+.pin { position: absolute; left: 0; top: 0; padding: 0; border: none; background: none; pointer-events: auto; cursor: pointer; will-change: transform; font-family: inherit; }
+.pin[hidden] { display: none; }
+.pin-in { display: inline-flex; align-items: center; gap: 6px; transform: translate(-50%, -100%); margin-top: -8px; padding: 5px 9px; border-radius: 999px; background: rgba(16, 18, 17, 0.82); border: 1px solid rgba(255, 255, 255, 0.16); color: rgba(255, 255, 255, 0.92); font-size: 11px; font-weight: 600; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4); position: relative; }
+.pin-in::after { content: ''; position: absolute; left: 50%; bottom: -5px; width: 8px; height: 8px; background: inherit; border-right: 1px solid rgba(255, 255, 255, 0.16); border-bottom: 1px solid rgba(255, 255, 255, 0.16); transform: translateX(-50%) rotate(45deg); }
+.pin:hover .pin-in { background: rgba(30, 34, 32, 0.95); border-color: rgba(255, 255, 255, 0.35); }
+.pin-dot { width: 7px; height: 7px; border-radius: 50%; background: #6b7370; }
+.pin.on .pin-dot { background: #3ddc84; box-shadow: 0 0 7px #3ddc84; }
+.pin.on.cyan .pin-dot { background: #2cd8ff; box-shadow: 0 0 7px #2cd8ff; }
+.pin-rd { color: rgba(255, 255, 255, 0.6); font-weight: 500; font-variant-numeric: tabular-nums; }
+.pin-rd[hidden] { display: none; }
+.pin:not(.on) .pin-in { color: rgba(255, 255, 255, 0.6); }
+.pin.on.amber .pin-dot { background: #ffb347; box-shadow: 0 0 7px #ffb347; }

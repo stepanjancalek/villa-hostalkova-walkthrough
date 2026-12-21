@@ -15,10 +15,10 @@ export const DEVICES = [
   { id: 'bath2np',   name: '2NP Freestanding Tub Spa', cat: 'light',  on: true, base: 9,  circuit: '2NP' },
   { id: 'entrance',  name: 'FLOS IC Wall Light', cat: 'light',  on: true, base: 10, circuit: '1PP' },
   { id: 'tech',      name: 'Tech Rooms',      cat: 'light',  on: true, base: 8,  circuit: '1PP' },
-  { id: 'garage',    name: 'Garage & AMG Charger', cat: 'light',  on: true, base: 11, circuit: '1PP' },
+  { id: 'garage',    name: 'Garage & EV Charger', cat: 'light',  on: true, base: 11, circuit: '1PP' },
   { id: 'bollards',  name: 'Garden Bollards', cat: 'light',  on: true, base: 6.5, circuit: 'Garden' },
   { id: 'pool',      name: 'Symfonie Pool',   cat: 'device', on: true, base: 14, cyan: true, circuit: 'Pool', kelvin: 9000 },
-  { id: 'jacuzzi',   name: 'Jacuzzi® 5-Jet Spa', cat: 'device', on: true, base: 9,  cyan: true, circuit: 'Garden', kelvin: 9000 },
+  { id: 'jacuzzi',   name: 'Jacuzzi J-355 Outdoor Spa', cat: 'device', on: true, base: 9,  cyan: true, circuit: 'Garden', kelvin: 9000 },
   { id: 'sauna',     name: 'Harvia Cilindro Sauna', cat: 'device', on: true, base: 3, cyan: true, circuit: '1PP' },
   { id: 'garageDoor', name: 'CAME Sectional Garage Door', cat: 'device', on: false, cyan: true },
   { id: 'roborock',  name: 'Roborock S8 MaxV', cat: 'device', on: false, cyan: true },
@@ -186,7 +186,7 @@ export function createCardUI(ctx) {
         C.stats([['Photocell', () => 'Clear'], ['Courtesy light', () => (f() > 0.02 ? 'On' : 'Off')]]),
       ] };
     },
-    jacuzzi: () => ({ title: 'Jacuzzi® 5-Jet Spa', sub: 'Green-roof hot tub · cedar deck', body: [
+    jacuzzi: () => ({ title: 'Jacuzzi J-355 Outdoor Spa', sub: 'Green-roof freestanding hot tub · thermo-cedar', body: [
       C.toggle('Jets', () => SYS.jacuzzi.jets, (v) => { SYS.jacuzzi.jets = v; }),
       C.slider('Target temp', 32, 40, 0.5, () => SYS.jacuzzi.target, (v) => { SYS.jacuzzi.target = v; }, (v) => v.toFixed(1) + ' °C'),
       C.toggle('Ambient LED', () => devMap.jacuzzi.on, (v) => { devMap.jacuzzi.on = v; }),
@@ -199,7 +199,7 @@ export function createCardUI(ctx) {
       C.toggle('Steam', () => SYS.sauna.steam, (v) => { SYS.sauna.steam = v; }),
       C.stats([['Cabin', () => (devMap.sauna.on ? Math.round(jit(SYS.sauna.target - 1.5, 0.4)) : Math.round(SYS.sauna.temp)) + ' °C'], ['Stove', () => (devMap.sauna.on ? 'Heating' : 'Off')], ['Humidity', () => (devMap.sauna.on ? (SYS.sauna.steam ? Math.round(jit(32, 1)) : Math.round(jit(12, 1))) : 40) + '%']]),
     ] }),
-    ev: () => ({ title: 'Mercedes-AMG GT 63 4MATIC+', sub: 'Silver metallic · parked outside · wallbox charging ring', body: [
+    ev: () => ({ title: 'Ferrari', sub: 'Parked in the garage · wallbox charging pad', body: [
       C.toggle('Charging', () => SYS.ev.charging, (v) => { SYS.ev.charging = v; showToast(v ? 'EV charging started' : 'EV charging stopped'); }),
       C.stats([['Power', () => (SYS.ev.charging ? jit(7.4, 0.05).toFixed(1) : '0.0') + ' kW'], ['Session', () => (SYS.ev.charging ? Math.round(jit(18, 0.3)) : 0) + ' kWh'], ['Solar share', () => (SYS.ev.charging ? Math.round(SYS.solar.kw / 7.4 * 100 > 100 ? 100 : SYS.solar.kw / 7.4 * 100) : 0) + '%']]),
     ] }),
