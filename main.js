@@ -1145,8 +1145,8 @@ function renderBridgeUI() {
       </div>
       <div class="live-card-meta">${meta}</div>
       <div class="live-btn-row" style="margin-bottom:6px">
-        <button class="live-btn fun" data-act="rr-showtime">🎉 Showtime pro rodiče!</button>
-        <button class="live-btn fun" data-act="rr-dance">💃 Zatanči!</button>
+        <button class="live-btn fun" data-act="rr-showtime">Ukázka</button>
+        <button class="live-btn fun" data-act="rr-dance">Otočka</button>
         <button class="live-btn" data-act="rr-locate">🔊 Locate</button>
       </div>
       <div class="live-btn-row" style="margin-bottom:6px">
