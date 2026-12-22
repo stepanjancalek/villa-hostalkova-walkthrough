@@ -16,19 +16,230 @@ const FURN = ['desk_lamp_arm_01'];
 // side equals `targetSize`, shadows enabled and userData.floorTag stamped on every node (floor visibility / cutaways).
 // Local frame of the returned wrapper: origin = bottom-centre, +Z = model front, rotY turns it about the vertical axis.
 // ------------------------------------------------------------------------------------------------------------------
+// ------------------------------------------------------------------------------------------------------------------
+// Texture quality: full mip chain + trilinear + anisotropic filtering on EVERY texture (kills Moire / shimmer while orbiting).
+// Accepts a Texture, a Material or any Object3D (traversed).
+// ------------------------------------------------------------------------------------------------------------------
+const TEX_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'displacementMap', 'lightMap', 'clearcoatMap', 'clearcoatNormalMap', 'clearcoatRoughnessMap', 'transmissionMap', 'sheenColorMap', 'specularIntensityMap', 'specularColorMap', 'thicknessMap'];
+let ANISO_CAP = 8;
+export function setAnisoCap(v) { ANISO_CAP = Math.max(1, v | 0); }
+function fixTexture(t, maxAniso) {
+  if (!t || !t.isTexture || t.isCompressedTexture || t.isCubeTexture || t.userData.__tq) return;
+  t.userData.__tq = true;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.anisotropy = Math.min(8, maxAniso);
+  t.needsUpdate = true;
+}
+export function applyTextureQuality(obj, maxAniso = ANISO_CAP) {
+  if (!obj) return obj;
+  const doMat = (m) => { if (m) for (const k of TEX_SLOTS) if (m[k]) fixTexture(m[k], maxAniso); };
+  if (obj.isTexture) fixTexture(obj, maxAniso);
+  else if (obj.isMaterial) doMat(obj);
+  else if (obj.traverse) obj.traverse((o) => { if (o.isMesh && o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(doMat); });
+  return obj;
+}
+// Overlay surfaces (rugs, art, screens, pavers, water...) sit 1.5-2.5 cm above their host AND get a depth bias -> zero Z-fighting at any distance.
+export function overlayMat(m) { m.polygonOffset = true; m.polygonOffsetFactor = -1; m.polygonOffsetUnits = -1; return m; }
+
+// Sub-meshes that cost thousands of triangles but are invisible at villa scale (screw heads, bolts, tiny knurled parts)
+const PRUNE_NAME = /phillips|screw|bolt/i;
+function triCount(g) { return g.index ? g.index.count / 3 : g.attributes.position.count / 3; }
+function pruneMicroMeshes(root, extraNames) {
+  root.updateMatrixWorld(true);
+  const kill = [], box = new THREE.Box3(), sz = new THREE.Vector3();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    if (PRUNE_NAME.test(o.name) || (extraNames && extraNames.test(o.name))) { kill.push(o); return; }
+    box.setFromObject(o); box.getSize(sz);
+    if (Math.max(sz.x, sz.y, sz.z) < 0.08 && triCount(o.geometry) > 800) kill.push(o);
+  });
+  kill.forEach((o) => o.removeFromParent());
+}
+
+
+// ------------------------------------------------------------------------------------------------------------------
+// Branded GLB baking: (1) vertex-clustering decimation of heavy sub-meshes down to a per-model triangle budget,
+// (2) every sub-mesh sharing a material is merged into ONE mesh (in the model's own frame). A 26-mesh dining set becomes ~4 draw calls.
+// ------------------------------------------------------------------------------------------------------------------
+const TRI_BUDGET = { 'ferrari.glb': 150000, 'miele_oven.glb': 12000, 'modern_sofa.glb': 14000, 'minotti_dining.glb': 12000, 'olive_plant.glb': 5000 };
+const DEFAULT_BUDGET = 8000;
+function toF32(a) {
+  if (a.array instanceof Float32Array && !a.isInterleavedBufferAttribute) return a.clone();
+  const f = new Float32Array(a.count * a.itemSize), get = ['getX', 'getY', 'getZ', 'getW'];
+  for (let i = 0; i < a.count; i++) for (let c = 0; c < a.itemSize; c++) f[i * a.itemSize + c] = a[get[c]](i);
+  return new THREE.BufferAttribute(f, a.itemSize);
+}
+// Uniform-grid vertex clustering: collapses every vertex of a cell to one averaged vertex and drops degenerate triangles.
+function simplifyGeometry(geo, target) {
+  const pos = geo.attributes.position, nrm = geo.attributes.normal, uv = geo.attributes.uv, col = geo.attributes.color;
+  const idx = geo.index ? geo.index.array : null, triN = idx ? idx.length / 3 : pos.count / 3;
+  if (triN <= target) return geo;
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox, sz = bb.getSize(new THREE.Vector3()), maxD = Math.max(sz.x, sz.y, sz.z) || 1;
+  const vi = (t, k) => (idx ? idx[t * 3 + k] : t * 3 + k);
+  let res = 160, remap = new Int32Array(pos.count), nClusters = 0, keep = 0;
+  for (let iter = 0; iter < 14; iter++) {
+    const cell = maxD / res, map = new Map(); nClusters = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const key = (Math.floor((pos.getX(i) - bb.min.x) / cell) * 4099 + Math.floor((pos.getY(i) - bb.min.y) / cell)) * 4099 + Math.floor((pos.getZ(i) - bb.min.z) / cell);
+      let c = map.get(key); if (c === undefined) { c = nClusters++; map.set(key, c); }
+      remap[i] = c;
+    }
+    keep = 0;
+    for (let t = 0; t < triN; t++) { const a = remap[vi(t, 0)], b = remap[vi(t, 1)], c = remap[vi(t, 2)]; if (a !== b && b !== c && a !== c) keep++; }
+    if (keep <= target) break;
+    res = Math.max(4, Math.floor(res * Math.max(0.5, Math.sqrt(target / keep) * 0.95)));
+  }
+  const P = new Float32Array(nClusters * 3), N = nrm ? new Float32Array(nClusters * 3) : null, U = uv ? new Float32Array(nClusters * 2) : null, C = col ? new Float32Array(nClusters * col.itemSize) : null, cnt = new Uint32Array(nClusters);
+  for (let i = 0; i < pos.count; i++) {
+    const c = remap[i]; cnt[c]++;
+    P[c * 3] += pos.getX(i); P[c * 3 + 1] += pos.getY(i); P[c * 3 + 2] += pos.getZ(i);
+    if (N) { N[c * 3] += nrm.getX(i); N[c * 3 + 1] += nrm.getY(i); N[c * 3 + 2] += nrm.getZ(i); }
+    if (U) { U[c * 2] += uv.getX(i); U[c * 2 + 1] += uv.getY(i); }
+    if (C) for (let k = 0; k < col.itemSize; k++) C[c * col.itemSize + k] += [col.getX, col.getY, col.getZ, col.getW][k].call(col, i);
+  }
+  for (let c = 0; c < nClusters; c++) {
+    const n = cnt[c] || 1;
+    P[c * 3] /= n; P[c * 3 + 1] /= n; P[c * 3 + 2] /= n;
+    if (U) { U[c * 2] /= n; U[c * 2 + 1] /= n; }
+    if (C) for (let k = 0; k < col.itemSize; k++) C[c * col.itemSize + k] /= n;
+    if (N) { const l = Math.hypot(N[c * 3], N[c * 3 + 1], N[c * 3 + 2]) || 1; N[c * 3] /= l; N[c * 3 + 1] /= l; N[c * 3 + 2] /= l; }
+  }
+  const I = new Uint32Array(keep * 3); let o = 0;
+  for (let t = 0; t < triN; t++) { const a = remap[vi(t, 0)], b = remap[vi(t, 1)], c = remap[vi(t, 2)]; if (a !== b && b !== c && a !== c) { I[o++] = a; I[o++] = b; I[o++] = c; } }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  if (N) g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+  if (U) g.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+  if (C) g.setAttribute('color', new THREE.BufferAttribute(C, col.itemSize));
+  g.setIndex(new THREE.BufferAttribute(I, 1));
+  if (!N) g.computeVertexNormals();
+  return g;
+}
+export function bakeByMaterial(root, triBudget = DEFAULT_BUDGET) {
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert(), rel = new THREE.Matrix4();
+  const items = [];
+  root.traverse((o) => {
+    if (!o.isMesh || o.isSkinnedMesh || o.isInstancedMesh || Array.isArray(o.material) || !o.material || Object.keys(o.geometry.morphAttributes || {}).length) return;
+    items.push(o);
+  });
+  if (!items.length) return root;
+  // meshes whose look depends on UV-space detail (normal map / clearcoat car paint) are never decimated
+  const protectedMat = (m) => !!(m.normalMap || m.clearcoat > 0);
+  let total = 0, prot = 0; items.forEach((o) => { const t = triCount(o.geometry); total += t; if (protectedMat(o.material)) prot += t; });
+  const ratio = total > triBudget ? Math.max(0.05, (triBudget - prot) / Math.max(1, total - prot)) : 1;
+  const buckets = new Map();
+  for (const o of items) {
+    const useCol = !!o.material.vertexColors, want = ['position', 'normal', 'uv'].concat(useCol ? ['color'] : []);
+    let g = new THREE.BufferGeometry();
+    for (const k of want) { const a = o.geometry.attributes[k]; if (a) g.setAttribute(k, toF32(a)); }
+    if (o.geometry.index) g.setIndex(new THREE.BufferAttribute(o.geometry.index.array.slice(), 1));
+    const tr = triCount(g);
+    if (ratio < 1 && tr > 600 && !protectedMat(o.material)) g = simplifyGeometry(g, Math.max(300, Math.floor(tr * ratio)));
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    g.applyMatrix4(rel.multiplyMatrices(inv, o.matrixWorld));
+    const key = o.material.uuid + (useCol ? 'c' : '') + (o.castShadow ? 's' : '');
+    if (!buckets.has(key)) buckets.set(key, { mat: o.material, geos: [], recv: o.receiveShadow });
+    buckets.get(key).geos.push(g);
+  }
+  items.forEach((o) => o.removeFromParent());
+  for (const { mat, geos, recv } of buckets.values()) {
+    const merged = mergeSafe(geos);
+    geos.forEach((g) => g.dispose());
+    if (!merged) continue;
+    const m = new THREE.Mesh(merged, mat); m.castShadow = false; m.receiveShadow = recv; root.add(m);
+  }
+  root.updateMatrixWorld(true);
+  return root;
+}
+
+// Generic static merge: every eligible mesh under `root` that shares (target parent, material, shadow flags, extraKey) is baked into ONE mesh.
+//   targetOf(o)  -> Object3D that receives the merged mesh (default: root)       filter(o) -> false keeps the mesh untouched
+//   extraKey(o)  -> extra bucket discriminator (e.g. the cutaway group)           onMerged(mesh, sample) -> copy userData etc.
+// Pickable device groups (userData.dev) and anything marked userData.keep are never touched.
+// Visually identical static materials (same colour / PBR scalars / textures) collapse to ONE shared instance so they can be merged.
+// Emissive materials are never touched: they are driven at runtime (lamp shades, LEDs, screens).
+const canonMats = new Map();
+function canonMat(m) {
+  if (!m.isMeshStandardMaterial || m.type !== 'MeshStandardMaterial' || m.emissiveIntensity > 0 && m.emissive.getHex() !== 0 || m.userData.noDedupe) return m;
+  const sig = [m.color.getHex(), m.roughness.toFixed(3), m.metalness.toFixed(3), m.map && m.map.uuid, m.normalMap && m.normalMap.uuid, m.roughnessMap && m.roughnessMap.uuid, m.metalnessMap && m.metalnessMap.uuid, m.bumpMap && m.bumpMap.uuid, m.aoMap && m.aoMap.uuid,
+    m.side, m.transparent, m.opacity, m.envMapIntensity.toFixed(2), m.flatShading, m.vertexColors, m.polygonOffset, m.clippingPlanes ? 'clip' + m.uuid : '', m.alphaTest, m.depthWrite].join('|');
+  if (!canonMats.has(sig)) canonMats.set(sig, m);
+  return canonMats.get(sig);
+}
+export function mergeStaticMeshes(root, { targetOf = () => root, filter = () => true, extraKey = () => '', onMerged = null } = {}) {
+  root.updateMatrixWorld(true);
+  const buckets = new Map();
+  const visit = (o) => {
+    if (o.userData && (o.userData.dev || o.userData.keep)) return;
+    if (o.isMesh && o.visible && !o.isInstancedMesh && !o.isSkinnedMesh && !Array.isArray(o.material) && o.material && o.layers.mask === 1 && filter(o)
+        && !Object.keys(o.geometry.morphAttributes || {}).length) {
+      o.material = canonMat(o.material);
+      const t = targetOf(o), key = t.uuid + '|' + o.material.uuid + '|' + (o.castShadow ? 1 : 0) + (o.receiveShadow ? 1 : 0) + (o.material.vertexColors ? 'c' : '') + '|' + extraKey(o);
+      if (!buckets.has(key)) buckets.set(key, { t, mat: o.material, list: [] });
+      buckets.get(key).list.push(o);
+    }
+    for (const c of o.children.slice()) visit(c);
+  };
+  visit(root);
+  const rel = new THREE.Matrix4();
+  for (const { t, mat, list } of buckets.values()) {
+    if (list.length < 2) continue;
+    t.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(t.matrixWorld).invert(), useCol = !!mat.vertexColors;
+    const geos = list.map((o) => {
+      const g = new THREE.BufferGeometry();
+      for (const k of ['position', 'normal', 'uv'].concat(useCol ? ['color'] : [])) { const a = o.geometry.attributes[k]; if (a) g.setAttribute(k, toF32(a)); }
+      if (o.geometry.index) g.setIndex(new THREE.BufferAttribute(o.geometry.index.array.slice(), 1));
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      g.applyMatrix4(rel.multiplyMatrices(inv, o.matrixWorld));
+      return g;
+    });
+    const merged = mergeSafe(geos);
+    geos.forEach((g) => g.dispose());
+    if (!merged) continue;
+    const m = new THREE.Mesh(merged, mat); m.castShadow = list[0].castShadow; m.receiveShadow = list[0].receiveShadow; m.name = 'Merged_' + (mat.name || 'mat');
+    if (onMerged) onMerged(m, list[0]);
+    list.forEach((o) => o.removeFromParent());
+    t.add(m);
+  }
+  return root;
+}
+
 const BRANDED = './models/branded/';
 const brandedCache = new Map();
+const protoPrune = new Map();   // url -> RegExp of extra sub-mesh names to drop (e.g. the Ferrari's hidden cabin)
 let brandedLoader = null;
-function loadBrandedProto(url) {
+function loadBrandedProto(url, prune) {
+  if (prune) protoPrune.set(url, prune);
   if (!brandedCache.has(url)) {
     brandedCache.set(url, new Promise((resolve) => {
       if (!brandedLoader) { resolve(null); return; }
       brandedLoader.load(url, (g) => {
         g.scene.traverse((o) => {
           if (!o.isMesh) return;
-          o.castShadow = false; o.receiveShadow = true;
-          (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m && m.isMeshStandardMaterial) m.envMapIntensity = 0.6; });
+          o.castShadow = false; o.receiveShadow = true;     // branded props NEVER cast shadows (shadow budget = hero architecture only)
+          (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
+            if (!m || !m.isMeshStandardMaterial) return;
+            m.envMapIntensity = 0.6;
+            // KHR transmission makes three.js re-render the ENTIRE opaque scene into a transmission buffer (2x draw calls + triangles).
+            // Replace it with plain alpha glass / opaque.
+            if (m.transmission > 0) {
+              const glassy = /vidr|glass|transl|window/i.test(m.name || '');
+              m.transmission = 0; m.thickness = 0;
+              if (glassy) { m.transparent = true; m.opacity = 0.32; m.depthWrite = false; } else { m.transparent = false; m.opacity = 1; }
+            }
+            if (m.sheen > 0) m.sheen = 0;
+          });
         });
+        pruneMicroMeshes(g.scene, protoPrune.get(url));
+        bakeByMaterial(g.scene, TRI_BUDGET[url.split('/').pop()] || DEFAULT_BUDGET);
+        applyTextureQuality(g.scene);
         g.scene.updateMatrixWorld(true);
         resolve({ scene: g.scene, box: new THREE.Box3().setFromObject(g.scene) });
       }, undefined, (e) => { console.warn('branded GLB failed', url, e); resolve(null); });
@@ -37,8 +248,8 @@ function loadBrandedProto(url) {
   return brandedCache.get(url);
 }
 export async function loadBrandedGLB(url, parent, o = {}) {
-  const { x = 0, y = 0, z = 0, rotY = 0, targetSize = null, targetDims = null, envMapIntensity = null, floorTag = null, dev = null, pickables = null, onLoaded = null } = o;
-  const proto = await loadBrandedProto(url);
+  const { x = 0, y = 0, z = 0, rotY = 0, targetSize = null, targetDims = null, envMapIntensity = null, floorTag = null, dev = null, pickables = null, onLoaded = null, prune = null } = o;
+  const proto = await loadBrandedProto(url, prune);
   if (!proto) return null;
   const { box } = proto, size = box.getSize(new THREE.Vector3());
   const s = targetSize ? targetSize / Math.max(size.x, size.y, size.z) : 1;
@@ -66,8 +277,9 @@ function canvasTex(size, draw, repeat = 1, srgb = true, aniso = 4) {
   const cv = document.createElement('canvas'); cv.width = cv.height = size;
   draw(cv.getContext('2d'), size);
   const t = new THREE.CanvasTexture(cv);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat, repeat); t.anisotropy = aniso;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat, repeat);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  fixTexture(t, ANISO_CAP);
   return t;
 }
 // draw a stroke so it wraps seamlessly across the tile borders
@@ -182,11 +394,11 @@ class Batch {
   }
   add(mat, geo, x, y, z, ry = 0, rx = 0, rz = 0) { return this.put(mat, geo, x, y, z, rx, ry, rz); }
   box(mat, w, h, d, x, y, z, ry = 0) { return this.put(mat, new THREE.BoxGeometry(w, h, d), x, y, z, 0, ry, 0); }
-  rbox(mat, w, h, d, x, y, z, ry = 0, r = 0.025) { return this.put(mat, new RoundedBoxGeometry(w, h, d, 2, Math.max(0.002, Math.min(r, Math.min(w, h, d) / 2 - 0.001))), x, y, z, 0, ry, 0); }
+  rbox(mat, w, h, d, x, y, z, ry = 0, r = 0.025) { return this.put(mat, new RoundedBoxGeometry(w, h, d, 1, Math.max(0.002, Math.min(r, Math.min(w, h, d) / 2 - 0.001))), x, y, z, 0, ry, 0); }
   cyl(mat, r, h, x, y, z, seg = 18) { return this.put(mat, new THREE.CylinderGeometry(r, r, h, seg), x, y, z); }
   cylR(mat, r, h, x, y, z, seg = 18, rx = 0, ry = 0, rz = 0, r2 = r) { return this.put(mat, new THREE.CylinderGeometry(r2, r, h, seg), x, y, z, rx, ry, rz); }
   sph(mat, r, x, y, z, sx = 1, sy = 1, sz = 1) { const g = new THREE.SphereGeometry(r, 16, 12); g.scale(sx, sy, sz); return this.put(mat, g, x, y, z); }
-  finish(parent, shadow = true) {
+  finish(parent, shadow = false) {
     for (const [mat, arr] of this.m) {
       const geo = mergeSafe(arr);
       arr.forEach((g) => g.dispose());
@@ -200,7 +412,16 @@ class Batch {
 }
 
 export async function buildFurnishing(ctx) {
-  const { gltfLoader, floors, scene, registerWarm, registerScreen } = ctx;
+  const { gltfLoader, floors: floorGroups, scene, registerWarm, registerScreen } = ctx;
+  if (ctx.maxAniso) setAnisoCap(ctx.maxAniso);
+  // every floor's furnishing lives in its OWN container group so main.js can cull whole floors of furniture with one .visible flag
+  const floors = {};
+  const furnGroups = { '1np': null, '2np': null, '1pp': null };
+  for (const [name, tag] of [['Floor_1NP', '1np'], ['Floor_2NP', '2np'], ['Floor_1PP', '1pp']]) {
+    const parentFloor = floorGroups[name] || scene, c = new THREE.Group(); c.name = 'Furn_' + tag.toUpperCase();
+    parentFloor.add(c); floors[name] = c; furnGroups[tag] = c;
+  }
+  floors.Group_GreenRoof = floorGroups.Group_GreenRoof;
   brandedLoader = gltfLoader;
   const pickables = [];
   const refs = { glows: {}, evRing: null, evRingMat: null, jetMats: [], tvScreen: null, flame: null, jacWater: null };
@@ -237,6 +458,7 @@ export async function buildFurnishing(ctx) {
     monitor: std(0x05080c, 0.15, 0.4, { emissive: 0x16304a, emissiveIntensity: 0.9, side: DS }),
     redM: std(0xc8261f, 0.5), yellow: std(0xe5b81f, 0.5), blue: std(0x2a62c9, 0.5), cushion: std(0xd9d0be, 0.95),
   };
+  for (const k of ['rugWool', 'rugTaupe', 'rugGrey', 'rugSage', 'art1', 'art2', 'art3', 'artFrame', 'monitor', 'mirror']) overlayMat(MAT[k]);
   const warmMat = () => { const m = new THREE.MeshStandardMaterial({ color: 0x2a2118, emissive: 0xffc27a, emissiveIntensity: 3.8, roughness: 0.4 }); registerWarm(m); return m; };
   const lampWarm = warmMat();
   lampWarm.side = DS;
@@ -251,6 +473,7 @@ export async function buildFurnishing(ctx) {
   await Promise.all(FURN.map((name) => new Promise((resolve) => {
     gltfLoader.load(`./models/furniture/${name}/${name}_1k.gltf`, (g) => {
       g.scene.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; if (o.material) o.material.envMapIntensity = 0.5; } });
+      applyTextureQuality(g.scene);
       const box = new THREE.Box3().setFromObject(g.scene);
       const wrap = new THREE.Group(); g.scene.position.y = -box.min.y; wrap.add(g.scene);
       protos[name] = wrap; resolve();
@@ -268,12 +491,12 @@ export async function buildFurnishing(ctx) {
     const cv = document.createElement('canvas'); cv.width = cv.height = 128;
     const g = cv.getContext('2d'); const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
     gr.addColorStop(0, 'rgba(255,255,255,0.85)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.25)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(cv);
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return applyTextureQuality(new THREE.CanvasTexture(cv));
   })();
   const glowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-PI / 2);
   function glow(id, parent, x, y, z, size, color) {
-    const m = new THREE.MeshBasicMaterial({ map: glowTex, color, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
-    const mesh = new THREE.Mesh(glowGeo, m); mesh.scale.set(size, 1, size); mesh.position.set(x, y + 0.012, z); mesh.renderOrder = 2;
+    const m = new THREE.MeshBasicMaterial({ map: glowTex, color, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    const mesh = new THREE.Mesh(glowGeo, m); mesh.scale.set(size, 1, size); mesh.position.set(x, y + 0.04, z); mesh.renderOrder = 2;
     parent.add(mesh); (refs.glows[id] ||= []).push({ mat: m, base: 0.5 }); return mesh;
   }
 
@@ -306,10 +529,10 @@ export async function buildFurnishing(ctx) {
 
   // ---- reusable modern furniture (local space: +Z = forward / facing, floor y = 0) ------------------------------------
   const wallArt = (b, x, y, z, w, h, facing, art) => { // facing: '+x' | '-x' | '+z' | '-z' (direction the picture faces)
-    if (facing === '+x' || facing === '-x') { b.rbox(MAT.artFrame, 0.04, h + 0.05, w + 0.05, x, y, z, 0, 0.006); b.box(art, 0.046, h, w, x + (facing === '+x' ? 0.002 : -0.002), y, z); }
-    else { b.rbox(MAT.artFrame, w + 0.05, h + 0.05, 0.04, x, y, z, 0, 0.006); b.box(art, w, h, 0.046, x, y, z + (facing === '+z' ? 0.002 : -0.002)); }
+    if (facing === '+x' || facing === '-x') { b.rbox(MAT.artFrame, 0.04, h + 0.05, w + 0.05, x, y, z, 0, 0.006); b.box(art, 0.046, h, w, x + (facing === '+x' ? 0.006 : -0.006), y, z); }
+    else { b.rbox(MAT.artFrame, w + 0.05, h + 0.05, 0.04, x, y, z, 0, 0.006); b.box(art, w, h, 0.046, x, y, z + (facing === '+z' ? 0.006 : -0.006)); }
   };
-  const rug = (b, mat, x, y, z, w, d, ry = 0) => { b.rbox(mat, w, 0.02, d, x, y + 0.01, z, ry, 0.008); };
+  const rug = (b, mat, x, y, z, w, d, ry = 0) => { b.rbox(mat, w, 0.014, d, x, y + 0.019, z, ry, 0.006); };   // bottom at +1.2 cm, top at +2.6 cm: clear of the floor + polygonOffset
   function loungeChair(bb) {                                                    // sculptural barrel lounge chair
     bb.cyl(MAT.charcoal, 0.3, 0.04, 0, 0.02, 0, 28);
     bb.rbox(MAT.boucle, 0.66, 0.2, 0.62, 0, 0.3, 0.03, 0, 0.09);
@@ -375,8 +598,8 @@ export async function buildFurnishing(ctx) {
     tv.userData.label = 'LG OLED 55"';
     const screenMat = new THREE.MeshStandardMaterial({ color: 0x05070a, roughness: 0.18, metalness: 0.2, emissive: 0x0b0e14, emissiveIntensity: 0.15 });
     if (registerScreen) registerScreen(screenMat);
-    meshIn(tv, new RoundedBoxGeometry(1.24, 0.72, 0.035, 2, 0.012), MAT.black, 0, 0.55, 0.0, true);
-    meshIn(tv, new THREE.PlaneGeometry(1.2, 0.68), screenMat, 0, 0.55, 0.019);
+    meshIn(tv, new RoundedBoxGeometry(1.24, 0.72, 0.035, 2, 0.012), MAT.black, 0, 0.55, 0.0, false);
+    meshIn(tv, new THREE.PlaneGeometry(1.2, 0.68), overlayMat(screenMat), 0, 0.55, 0.025);
     meshIn(tv, new THREE.BoxGeometry(0.5, 0.012, 0.012), MAT.charcoal, 0, 0.17, 0.0);        // soundbar-style chin
     refs.tvScreen = screenMat;
   }
@@ -604,7 +827,7 @@ export async function buildFurnishing(ctx) {
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
       bj.rbox(shell, 0.66, 0.34, 0.66, sx * 0.57, 0.47, sz * 0.57, 0, 0.12);                            // corner lounge seat
     }
-    bj.finish(tub, true);
+    bj.finish(tub, false);
   }
   {
     const pillow = std(0x3a3d42, 0.8), chrome = std(0xdfe3e6, 0.12, 1), glass = std(0x0c1014, 0.2, 0.2);
@@ -615,7 +838,7 @@ export async function buildFurnishing(ctx) {
     for (const sd of [-1, 1]) for (let i = -2; i <= 2; i++) { bp.cylR(chrome, 0.026, 0.02, i * 0.28, 0.5, sd * 0.89, 12, PI / 2); bp.cylR(chrome, 0.026, 0.02, sd * 0.89, 0.62, i * 0.28, 12, 0, 0, PI / 2); }
     bp.rbox(glass, 0.26, 0.012, 0.14, 0.0, 0.945, 1.02, 0, 0.004);                                       // digital touch keypad on the rim
     bp.box(cyanMat, 0.16, 0.004, 0.03, 0.0, 0.953, 1.02);
-    bp.finish(tub, true);
+    bp.finish(tub, false);
   }
   roof.add(tub); pickables.push(tub);
   {  // 2-tier thermo-cedar entry steps on the west (deck approach) side
@@ -624,7 +847,7 @@ export async function buildFurnishing(ctx) {
     bs.rbox(cedar2, 0.5, 0.26, 1.2, 12.65, JY + 0.13, JZ, 0, 0.015);
     bs.rbox(cedar2, 0.46, 0.52, 1.0, 12.65 + 0.2, JY + 0.26, JZ, 0, 0.015);
     for (let i = 0; i < 4; i++) bs.box(MAT.black, 0.5, 0.006, 0.006, 12.4 + 0.0, JY + 0.1, JZ - 0.45 + i * 0.3);
-    bs.finish(roof, true);
+    bs.finish(roof, false);
   }
   const rip = canvasTex(256, (g, sz) => {
     g.fillStyle = '#7fd8ff'; g.fillRect(0, 0, sz, sz); g.lineCap = 'round';
@@ -663,7 +886,9 @@ export async function buildFurnishing(ctx) {
 
   b1.finish(f1); b2.finish(f2); b0.finish(f0); bx.finish(scene);
   await Promise.all(jobs);
-  return { pickables, refs, MAT };
+  // draw-call collapse: all static (non-device) furnishing of a floor sharing a material -> ONE mesh (8 olive plants x 3 materials -> 3 draws)
+  mergeStaticMeshes(f1); mergeStaticMeshes(f2); mergeStaticMeshes(f0);
+  return { pickables, refs, MAT, furnGroups };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -704,7 +929,7 @@ export function buildGarageDoor() {
   const seamGeo = new THREE.BoxGeometry(W - 0.005, 0.014, PT + 0.012);
   for (let k = 0; k < N; k++) {
     const p = new THREE.Group(); p.userData.k = k;
-    const body = new THREE.Mesh(bodyGeo, mAnth); body.castShadow = true; body.receiveShadow = true; p.add(body);
+    const body = new THREE.Mesh(bodyGeo, mAnth); body.castShadow = false; body.receiveShadow = true; p.add(body);
     p.add(new THREE.Mesh(grooveGeo, mGroove));
     const seam = new THREE.Mesh(seamGeo, mAlu); seam.position.y = PH / 2 - 0.004; p.add(seam);
     p.position.x = XC; group.add(p); panels.push(p);
@@ -725,15 +950,15 @@ export function buildGarageDoor() {
   // ceiling-mounted CAME VER motor rail + carriage + motor head with LED courtesy light
   const railY = -0.5;
   const rail = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.06, 3.0, 2, 0.012), mAlu); rail.position.set(XC, railY, 5.85); group.add(rail);
-  const head = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.2, 0.42, 3, 0.04), mLedBody); head.position.set(XC, railY - 0.04, 4.28); head.castShadow = true; group.add(head);
+  const head = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.2, 0.42, 3, 0.04), mLedBody); head.position.set(XC, railY - 0.04, 4.28); head.castShadow = false; group.add(head);
   const lens = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.012, 0.2), led); lens.position.set(XC, railY - 0.146, 4.28); group.add(lens);
   const trolley = new THREE.Mesh(new RoundedBoxGeometry(0.12, 0.09, 0.2, 2, 0.02), mAnth); trolley.position.set(XC, railY - 0.01, 7.1); group.add(trolley);
   const arm = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.6), mGalv); arm.position.set(XC, railY + 0.01, 7.3); group.add(arm);
   // courtesy-light pool on the garage floor (additive, no real light)
   const glowCv = document.createElement('canvas'); glowCv.width = glowCv.height = 64;
   { const g = glowCv.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,240,205,0.9)'); gr.addColorStop(1, 'rgba(255,240,205,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64); }
-  const floorGlowMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(glowCv), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
-  const floorGlow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-PI / 2), floorGlowMat); floorGlow.scale.set(6.2, 1, 6.2); floorGlow.position.set(XC, Y0 + 0.02, 5.0); floorGlow.renderOrder = 3; floorGlow.visible = false; group.add(floorGlow);
+  const floorGlowMat = new THREE.MeshBasicMaterial({ map: applyTextureQuality(new THREE.CanvasTexture(glowCv)), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const floorGlow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-PI / 2), floorGlowMat); floorGlow.scale.set(6.2, 1, 6.2); floorGlow.position.set(XC, Y0 + 0.03, 5.0); floorGlow.renderOrder = 3; floorGlow.visible = false; group.add(floorGlow);
 
   let lastFrac = -1;
   const smooth = (t) => t * t * (3 - 2 * t);
@@ -767,7 +992,7 @@ export function buildDriveway(registerWarm) {
   const TOP = -2.70, BOT = -3.45;
   const tex = makePaverTexture(['#a9abab', '#9fa1a2', '#b3b5b4', '#a4a6a7', '#aeb0af', '#9ba0a2'], '#707374');
   tex.repeat.set(1, 1);
-  const matPaver = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0.0, envMapIntensity: 0.3 });
+  const matPaver = overlayMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0.0, envMapIntensity: 0.3 }));
   const matBody = new THREE.MeshStandardMaterial({ color: 0x77797a, roughness: 0.95 });
   const matKerb = new THREE.MeshStandardMaterial({ color: 0xcdc9c0, roughness: 0.78 });
   const matRet = new THREE.MeshStandardMaterial({ color: 0x8e8a82, roughness: 0.85 });
@@ -776,7 +1001,7 @@ export function buildDriveway(registerWarm) {
     const body = new THREE.Mesh(new THREE.BoxGeometry(w, TOP - BOT - 0.006, d), matBody); body.position.set(cx, (TOP + BOT) / 2 - 0.003, cz); body.receiveShadow = true; g.add(body);
     const pg = new THREE.PlaneGeometry(w, d).rotateX(-PI / 2); const uv = pg.attributes.uv;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, x0 + uv.getX(i) * w, -z1 + uv.getY(i) * d);   // world-aligned: u = X, v = -Z
-    const top = new THREE.Mesh(pg, matPaver); top.position.set(cx, TOP, cz); top.receiveShadow = true; g.add(top);
+    const top = new THREE.Mesh(pg, matPaver); top.position.set(cx, TOP + 0.015, cz); top.receiveShadow = true; g.add(top);
   };
   slab(10.25, 15.9, 7.74, 18.5);                                // main lane
   slab(2.2, 10.25, 7.74, 18.5);                                 // open outside parking area (flush with the lane)
@@ -790,9 +1015,9 @@ export function buildDriveway(registerWarm) {
   const km = new THREE.Mesh(mergeSafe(kerbs), matKerb); km.receiveShadow = true; g.add(km);
   const rm = new THREE.Mesh(mergeSafe(ret), matRet); rm.receiveShadow = true; g.add(rm);
   // subtle recessed linear guide lights (warm, fixed low glow)
-  const lightMat = new THREE.MeshStandardMaterial({ color: 0x2a2118, emissive: 0xffb45e, emissiveIntensity: 1.1, roughness: 0.4 });
+  const lightMat = overlayMat(new THREE.MeshStandardMaterial({ color: 0x2a2118, emissive: 0xffb45e, emissiveIntensity: 1.1, roughness: 0.4 }));
   const strips = [];
-  const strip = (x, z) => { const s = new THREE.BoxGeometry(0.025, 0.008, 0.25); s.translate(x, TOP + 0.004, z); strips.push(s); };
+  const strip = (x, z) => { const s = new THREE.BoxGeometry(0.025, 0.008, 0.25); s.translate(x, TOP + 0.02, z); strips.push(s); };
   for (let z = 9.0; z <= 18; z += 1.5) { strip(15.72, z); strip(10.4, z); }
   for (let z = 0.4; z <= 7.4; z += 1.4) { strip(7.78, z); strip(9.22, z); }
   for (let z = 9.0; z <= 17.5; z += 1.5) strip(2.45, z);
@@ -813,6 +1038,6 @@ export function buildRobot() {
   const top = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.005, 32), dark); top.position.y = 0.087; g.add(top);
   const tur = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 20), dark); tur.position.set(0, 0.11, -0.04); g.add(tur);
   const ring = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.004, 6, 32), led); ring.rotation.x = PI / 2; ring.position.y = 0.09; g.add(ring);
-  g.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
+  g.traverse((o) => { if (o.isMesh) { o.castShadow = false; } });
   return g;
 }

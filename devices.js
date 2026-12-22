@@ -83,8 +83,10 @@ export function createCardUI(ctx) {
       const row = el('div', 'cc-row col'); const head = el('div', 'cc-head'); const val = el('span', 'cc-val', fmt(get()));
       head.append(el('span', 'cc-label', label), val);
       const inp = el('input', 'cc-slider'); inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = get();
-      if (grad) inp.style.background = grad;
-      inp.oninput = () => { set(parseFloat(inp.value)); val.textContent = fmt(get()); ctx.apply(); };
+      const fill = () => inp.style.setProperty('--pct', ((parseFloat(inp.value) - min) / (max - min) * 100).toFixed(1) + '%');
+      if (grad) { inp.style.background = grad; inp.classList.add('grad'); }
+      fill();
+      inp.oninput = () => { fill(); set(parseFloat(inp.value)); val.textContent = fmt(get()); ctx.apply(); };   // optimistic: value + fill update before anything else
       row.append(head, inp); return row;
     },
     seg(label, opts, get, set) {

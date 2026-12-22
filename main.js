@@ -4,12 +4,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from './vendor/meshopt_decoder.module.js';
 import { showToast } from './ui.js';
-import { bridgeState, sendBridgeCommand, pollBridge, initBridge, renderBridgeUI } from './bridge.js';
+import { bridgeState, sendBridgeCommand, pollBridge, initBridge, renderBridgeUI, probeBridgeOnDemand } from './bridge.js';
 import { DEVICES, devMap, SYS, circuitOn, lightOn, kelvinToHex, createCardUI } from './devices.js';
 import { createCutaway } from './cutaway.js';
 import { buildTechRooms, buildSpaSauna } from './tech_room.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildFurnishing, loadBrandedGLB, buildRobot, buildGarageDoor, buildDriveway, makeGrassTexture, DRIVEWAY_RECTS } from './furnishing.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { buildFurnishing, loadBrandedGLB, buildRobot, buildGarageDoor, buildDriveway, makeGrassTexture, DRIVEWAY_RECTS, applyTextureQuality, setAnisoCap, overlayMat, mergeStaticMeshes } from './furnishing.js';
 
 // Legacy placeholder furniture / equipment / driveway baked into villa_v4_luxury.glb. ALL are replaced by the procedural
 // furnishing, tech rooms, articulated CAME door and new paver driveway, so they are hidden AND removed from raycasting.
@@ -32,8 +33,8 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.AgXToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.localClippingEnabled = true; // dynamic cutaway walls
@@ -44,53 +45,27 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x090e0b);
 scene.fog = new THREE.FogExp2(0x2a2b52, 0.0072);
 
-const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.25, 320);
+const MAX_ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+setAnisoCap(MAX_ANISO);
+// Tight frustum = maximum 24-bit depth precision (no Z-fighting shimmer on coplanar-ish surfaces)
+const camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.35, 350);
 camera.position.set(25.5, 19.5, -24.5);
 
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
-controls.dampingFactor = 0.075;
+controls.dampingFactor = 0.08;
 controls.maxPolarAngle = Math.PI * 0.475;
 controls.minDistance = 6;
 controls.maxDistance = 62;
 controls.target.set(7.2, 1.0, -6.2);
 
-// Warm architectural PMREM Environment Map (gives realistic specular depth to wood, glass, water, car)
-function buildWarmEnvMap() {
+// Architectural IBL: three's RoomEnvironment through PMREM -> rich soft reflections on oak, plaster, soapstone, glass, water and the Ferrari clearcoat
+{
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const envScene = new THREE.Scene();
-  const room = new THREE.Mesh(
-    new THREE.BoxGeometry(16, 8, 16),
-    new THREE.MeshBasicMaterial({ color: 0x2a2520, side: THREE.BackSide })
-  );
-  room.position.y = 3;
-  envScene.add(room);
-  const ceil = new THREE.Mesh(
-    new THREE.PlaneGeometry(14, 14),
-    new THREE.MeshBasicMaterial({ color: 0x6b5c48, side: THREE.DoubleSide })
-  );
-  ceil.rotation.x = Math.PI / 2;
-  ceil.position.y = 6.9;
-  envScene.add(ceil);
-  const skyPatch = new THREE.Mesh(
-    new THREE.PlaneGeometry(8, 4),
-    new THREE.MeshBasicMaterial({ color: 0x5c7aa8, side: THREE.DoubleSide })
-  );
-  skyPatch.position.set(0, 4.2, -7.8);
-  envScene.add(skyPatch);
-  const warmPatch = new THREE.Mesh(
-    new THREE.PlaneGeometry(5, 3),
-    new THREE.MeshBasicMaterial({ color: 0xffc688, side: THREE.DoubleSide })
-  );
-  warmPatch.position.set(7.8, 2.5, 0);
-  warmPatch.rotation.y = -Math.PI / 2;
-  envScene.add(warmPatch);
-  const tex = pmrem.fromScene(envScene, 0.04).texture;
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   pmrem.dispose();
-  return tex;
 }
-scene.environment = buildWarmEnvMap();
-scene.environmentIntensity = 0.65;
+scene.environmentIntensity = 0.32;
 
 // Sky Dome (smooth atmospheric gradient blended with FogExp2)
 const skyUniforms = {
@@ -138,9 +113,8 @@ function loadPBRSet(folder, repeatX, repeatY, useColor = true) {
     const t = texLoader.load(url, () => requestRender());
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.repeat.set(repeatX, repeatY);
-    t.anisotropy = 4;
     if (isColor) t.colorSpace = THREE.SRGBColorSpace;
-    return t;
+    return applyTextureQuality(t, MAX_ANISO);
   };
   return {
     map: useColor ? prep(`./textures/${folder}/color.jpg`, true) : null,
@@ -160,8 +134,8 @@ const FLOOR_TEX = {};
 const rr = (a, b) => a + Math.random() * (b - a);
 function floorCanvases() { return [0, 1, 2].map(() => { const c = document.createElement('canvas'); c.width = c.height = 1024; return c; }); }
 function toTex(cv, srgb) {
-  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace; return applyTextureQuality(t, MAX_ANISO);
 }
 // Warm natural European oak: 13 plank rows (tile = 2.4 m -> 0.185 m boards), staggered butt joints, varied plank tones + grain fibres, crisp seams.
 function makeOakFloor() {
@@ -235,8 +209,8 @@ function ensureWorldUV(mesh, invTile) {
 // Lush European lawn: procedural multi-tone meadow + blade grain (tile = 2.2 m on the terrain, UVs generated in prepareLawn)
 const LAWN_TILE = 2.2;
 const grassTex = makeGrassTexture(1);
-grassTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-const meadowTex = grassTex.clone(); meadowTex.repeat.set(95, 95); meadowTex.needsUpdate = true;
+applyTextureQuality(grassTex, MAX_ANISO);
+const meadowTex = grassTex.clone(); meadowTex.repeat.set(95, 95); meadowTex.userData = {}; applyTextureQuality(meadowTex, MAX_ANISO);
 const _gRef = new THREE.Color(0x6d8252), _gMul = new THREE.Color();
 // mood grass tints were authored as absolute colours; convert to a multiplier on the (already green) texture
 function grassMul(hex, k = 1) { _gMul.setHex(hex); _gMul.r = _gMul.r / _gRef.r * k; _gMul.g = _gMul.g / _gRef.g * k; _gMul.b = _gMul.b / _gRef.b * k; return _gMul; }
@@ -268,47 +242,68 @@ const sunLight = new THREE.DirectionalLight(0x9ab4e8, 0.72);
 sunLight.position.set(26, 30, -18);
 sunLight.castShadow = true;
 sunLight.shadow.mapSize.set(1024, 1024);
-sunLight.shadow.camera.near = 2;
-sunLight.shadow.camera.far = 100;
+sunLight.shadow.camera.near = 5;
+sunLight.shadow.camera.far = 90;
 const sd = 22;
 sunLight.shadow.camera.left = -sd;
 sunLight.shadow.camera.right = sd;
 sunLight.shadow.camera.top = sd;
 sunLight.shadow.camera.bottom = -sd;
-sunLight.shadow.bias = -0.0006;
-sunLight.shadow.normalBias = 0.03;
+sunLight.shadow.bias = -0.0005;
+sunLight.shadow.normalBias = 0.035;
 sunLight.target.position.set(8, 0, -6);
 scene.add(sunLight, sunLight.target);
 
-function makeRoomLight(color, dist, pos) {
-  const l = new THREE.PointLight(color, 0, dist, 1.75);
-  l.position.set(...pos);
-  l.castShadow = false; // shadow-casting point lights = 6 extra scene passes each. Never.
-  scene.add(l);
-  return l;
+// ---- LIGHT RIG: exactly THREE real PointLights (no shadows). Every room lamp is a lightweight *virtual emitter*
+// (intensity / colour / position) that syncLightRig() folds into one of them; the cosy look comes from emissive shades,
+// additive floor-glow discs and the RoomEnvironment IBL, so the fragment shader evaluates 3 lights instead of 17.
+const rigLights = {
+  key:    new THREE.PointLight(0xffb86b, 0, 26, 1.6),   // 1NP warm interior key fill
+  fill:   new THREE.PointLight(0xffb86b, 0, 22, 1.6),   // 2NP warm fill
+  accent: new THREE.PointLight(0x9fdcff, 0, 30, 1.6),   // 1PP / pool / garden cool accent
+};
+rigLights.key.position.set(5.4, 2.2, -6.0); rigLights.fill.position.set(5.5, 5.1, -6.5); rigLights.accent.position.set(12, -0.8, -4);
+for (const l of Object.values(rigLights)) { l.castShadow = false; scene.add(l); }
+function makeRoomLight(color, dist, pos, rig) {
+  return { rig, intensity: 0, color: new THREE.Color(color), pos: new THREE.Vector3(...pos), dist };
 }
 // glTF Y-up coordinates: x = Blender X, y = Blender Z, z = -Blender Y
 const roomLights = {
-  living:     makeRoomLight(0xffb563, 12.5, [3.5, 2.15, -8.8]),
-  dining:     makeRoomLight(0xffb86b, 11.0, [9.6, 2.15, -6.0]),
-  kitchen:    makeRoomLight(0xffc982, 10.5, [9.2, 2.10, -2.6]),
-  guest:      makeRoomLight(0xffae5e,  9.0, [1.6, 2.05, -3.2]),
-  master:     makeRoomLight(0xffb86b, 12.0, [9.5, 5.10, -6.6]),
-  study:      makeRoomLight(0xffc478, 10.0, [5.4, 5.05, -9.6]),
-  bath2np:    makeRoomLight(0xffd9aa,  8.5, [1.6, 5.00, -3.6]),
-  bedroom2:   makeRoomLight(0xffb060,  8.5, [1.6, 5.00, -8.5]),
-  fireplace:  makeRoomLight(0xff6b22,  7.5, [6.55, 0.62, -8.7]),   // ember light in front of the Tulikivi Siera firebox
-  garage:     makeRoomLight(0xffe0b2, 11.5, [12.6, -0.75, 3.0]),
-  entrance:   makeRoomLight(0xffb463,  9.0, [8.4, -0.60, -3.0]),
-  tech:       makeRoomLight(0xd5e6ff,  8.0, [13.5, -0.9, -5.3]),
-  pool:       makeRoomLight(0x2cd8ff, 14.0, [16.0, 0.45, -13.2]),
-  jacuzzi:    makeRoomLight(0x42e8ff,  8.5, [14.0, 0.95, -2.1]),
+  living:     makeRoomLight(0xffb563, 12.5, [3.5, 2.15, -8.8], 'key'),
+  dining:     makeRoomLight(0xffb86b, 11.0, [9.6, 2.15, -6.0], 'key'),
+  kitchen:    makeRoomLight(0xffc982, 10.5, [9.2, 2.10, -2.6], 'key'),
+  guest:      makeRoomLight(0xffae5e,  9.0, [1.6, 2.05, -3.2], 'key'),
+  fireplace:  makeRoomLight(0xff6b22,  7.5, [6.55, 0.62, -8.7], 'key'),   // ember light in front of the Tulikivi Siera firebox
+  master:     makeRoomLight(0xffb86b, 12.0, [9.5, 5.10, -6.6], 'fill'),
+  study:      makeRoomLight(0xffc478, 10.0, [5.4, 5.05, -9.6], 'fill'),
+  bath2np:    makeRoomLight(0xffd9aa,  8.5, [1.6, 5.00, -3.6], 'fill'),
+  bedroom2:   makeRoomLight(0xffb060,  8.5, [1.6, 5.00, -8.5], 'fill'),
+  garage:     makeRoomLight(0xffe0b2, 11.5, [12.6, -0.75, 3.0], 'accent'),
+  entrance:   makeRoomLight(0xffb463,  9.0, [8.4, -0.60, -3.0], 'accent'),
+  tech:       makeRoomLight(0xd5e6ff,  8.0, [13.5, -0.9, -5.3], 'accent'),
+  pool:       makeRoomLight(0x2cd8ff, 14.0, [16.0, 0.45, -13.2], 'accent'),
+  jacuzzi:    makeRoomLight(0x42e8ff,  8.5, [14.0, 0.95, -2.1], 'accent'),
 };
-const saunaLamp = makeRoomLight(0xff9a45, 5.5, [1.0, -1.85, -5.0]);   // warm cedar glow inside the 1PP sauna cabin (no shadows)
+const saunaLamp = makeRoomLight(0xff9a45, 5.5, [1.0, -1.85, -5.0], 'accent');   // warm cedar glow inside the 1PP sauna cabin
 const bollardLights = [
-  makeRoomLight(0xffaa52, 10.0, [6.5, -1.0, 4.5]),
-  makeRoomLight(0xffaa52, 12.0, [8.0, 0.85, -14.2]),
+  makeRoomLight(0xffaa52, 10.0, [6.5, -1.0, 4.5], 'accent'),
+  makeRoomLight(0xffaa52, 12.0, [8.0, 0.85, -14.2], 'accent'),
 ];
+const rigMembers = { key: [], fill: [], accent: [] };
+for (const v of [...Object.values(roomLights), saunaLamp, ...bollardLights]) rigMembers[v.rig].push(v);
+const _rp = new THREE.Vector3(), _rc = new THREE.Color();
+// folds the virtual emitters into the 3 real lights (intensity-weighted centroid + colour); cheap, called from applyLighting / flame flicker
+function syncLightRig() {
+  for (const name in rigLights) {
+    const L = rigLights[name]; let sum = 0; _rp.set(0, 0, 0); _rc.setRGB(0, 0, 0);
+    for (const v of rigMembers[name]) {
+      const w = v.intensity; if (w <= 0) continue;
+      sum += w; _rp.addScaledVector(v.pos, w); _rc.r += v.color.r * w; _rc.g += v.color.g * w; _rc.b += v.color.b * w;
+    }
+    if (sum > 0) { L.position.copy(_rp).multiplyScalar(1 / sum); L.color.setRGB(_rc.r / sum, _rc.g / sum, _rc.b / sum); L.intensity = sum; }
+    else L.intensity = 0;
+  }
+}
 const POOL_COL = new THREE.Color(0x2cd8ff), JAC_COL = new THREE.Color(0x42e8ff);
 
 // ============================================================
@@ -317,36 +312,36 @@ const POOL_COL = new THREE.Color(0x2cd8ff), JAC_COL = new THREE.Color(0x42e8ff);
 const MOODS = {
   evening: {
     bg: 0x0b120e, top: 0x0a0f22, horizon: 0x2a2b52, ground: 0x090e0b, fog: 0x2a2b52, fogDens: 0.0072,   // twilight blue-violet
-    sunPos: [26, 28, -18], sunCol: 0x9bb8eb, sunInt: 1.05, hemiSky: 0x6280ad, hemiGnd: 0x242e1d, hemiInt: 0.54,
-    exposure: 1.24, envInt: 0.72, grassTint: 0x768f59, intMult: 1.48, poolMult: 1.35, bollardMult: 1.45, emWarm: 4.4, emPool: 4.8,
+    sunPos: [26, 28, -18], sunCol: 0x9bb8eb, sunInt: 1.05, hemiSky: 0x6a86b3, hemiGnd: 0x2c2a20, hemiInt: 0.66,
+    exposure: 0.98, envInt: 0.32, grassTint: 0x768f59, intMult: 1.48, poolMult: 1.35, bollardMult: 1.45, emWarm: 4.4, emPool: 4.8,
     solarKw: 0.4, batSoc: 88, kelvin: 2700, bright: 1,
     overrides: { living: true, dining: true, kitchen: true, guest: true, fireplace: true, master: true, bedroom2: true, study: true, bath2np: true, entrance: true, tech: true, garage: true, bollards: true, pool: true, jacuzzi: true, tv: false, sauna: true },
   },
   movie: {
     bg: 0x05070a, top: 0x03050a, horizon: 0x070b16, ground: 0x050706, fog: 0x070b16, fogDens: 0.0095,   // midnight
     sunPos: [-18, 22, 16], sunCol: 0x5c7ab8, sunInt: 0.35, hemiSky: 0x2d3f63, hemiGnd: 0x0f120d, hemiInt: 0.22,
-    exposure: 1.15, envInt: 0.42, grassTint: 0x455635, intMult: 0.65, poolMult: 1.35, bollardMult: 0.9, emWarm: 2.2, emPool: 4.8,
+    exposure: 0.82, envInt: 0.20, grassTint: 0x455635, intMult: 0.65, poolMult: 1.35, bollardMult: 0.9, emWarm: 2.2, emPool: 4.8,
     solarKw: 0.0, batSoc: 82, kelvin: 2200, bright: 0.7,
     overrides: { living: false, dining: false, kitchen: false, guest: false, fireplace: true, master: false, bedroom2: false, study: false, bath2np: false, entrance: false, tech: true, garage: false, bollards: true, pool: true, jacuzzi: true, tv: true },
   },
   day: {
     bg: 0x131a1f, top: 0x2a4a78, horizon: 0xb9bcb2, ground: 0x1a2119, fog: 0xb9bcb2, fogDens: 0.0055,   // soft warm sky haze
     sunPos: [24, 34, -22], sunCol: 0xfff5e4, sunInt: 1.85, hemiSky: 0x9ec0e8, hemiGnd: 0x3b4532, hemiInt: 0.68,
-    exposure: 1.08, envInt: 0.85, grassTint: 0x6d8252, intMult: 0.85, poolMult: 0.55, bollardMult: 0.35, emWarm: 2.2, emPool: 1.8,
+    exposure: 1.12, envInt: 0.55, grassTint: 0x6d8252, intMult: 0.85, poolMult: 0.55, bollardMult: 0.35, emWarm: 2.2, emPool: 1.8,
     solarKw: 5.8, batSoc: 96, kelvin: 4500, bright: 1,
     overrides: { living: true, dining: true, kitchen: true, guest: false, fireplace: false, master: false, bedroom2: false, study: true, bath2np: true, entrance: true, tech: true, garage: false, bollards: false, pool: false, jacuzzi: false, tv: false },
   },
   morning: {
     bg: 0x25394f, top: 0x4580c7, horizon: 0xe6d4be, ground: 0x3f5238, fog: 0xe2c898, fogDens: 0.0062,   // golden mist
     sunPos: [-26, 22, -22], sunCol: 0xffe2b5, sunInt: 2.45, hemiSky: 0xcfe4ff, hemiGnd: 0x4a593d, hemiInt: 0.85,
-    exposure: 1.05, envInt: 0.95, grassTint: 0x778c58, intMult: 0.28, poolMult: 0.35, bollardMult: 0.0, emWarm: 0.8, emPool: 1.2,
+    exposure: 1.05, envInt: 0.55, grassTint: 0x778c58, intMult: 0.28, poolMult: 0.35, bollardMult: 0.0, emWarm: 0.8, emPool: 1.2,
     solarKw: 6.4, batSoc: 79, kelvin: 3500, bright: 1,
     overrides: { living: false, dining: false, kitchen: true, guest: false, fireplace: false, master: false, bedroom2: false, study: false, bath2np: false, entrance: false, tech: true, garage: false, bollards: false, pool: false, jacuzzi: false, tv: false },
   },
   away: {
     bg: 0x070a0d, top: 0x04070d, horizon: 0x0b1115, ground: 0x050706, fog: 0x0b1115, fogDens: 0.0095,
     sunPos: [-22, 24, 18], sunCol: 0x4f6aa0, sunInt: 0.45, hemiSky: 0x33466b, hemiGnd: 0x10140e, hemiInt: 0.28,
-    exposure: 1.18, envInt: 0.45, grassTint: 0x4a5c38, intMult: 1.0, poolMult: 0.6, bollardMult: 0.8, emWarm: 0.4, emPool: 1.0,
+    exposure: 0.90, envInt: 0.28, grassTint: 0x4a5c38, intMult: 1.0, poolMult: 0.6, bollardMult: 0.8, emWarm: 0.4, emPool: 1.0,
     solarKw: 0.2, batSoc: 91, kelvin: 2700, bright: 0.5,
     overrides: { living: false, dining: false, kitchen: false, guest: false, fireplace: false, master: false, bedroom2: false, study: false, bath2np: false, entrance: true, tech: false, garage: false, bollards: true, pool: false, jacuzzi: false, tv: false, garageDoor: false, roborock: false },
   },
@@ -361,7 +356,7 @@ let garageDoorOpenFrac = 0, garageDoorT = 0;
 let roborockObj = null;
 let roborockPhase = 0;
 let glowRefs = {};
-let furnRefs = null, techRefs = null, spaRefs = null;
+let furnRefs = null, techRefs = null, spaRefs = null, techGroup = null, spaGroup = null;
 let meadowGroup = null, hillsGroup = null;
 let fireBase = 0;
 let cutaway = null;
@@ -413,9 +408,23 @@ function flyTo(pos, tgt, dur = 800) {
   requestRender();
 }
 
+// Floor visibility culling: only the furnishing / tech groups of the floor being viewed are drawn.
+let furnGroups = null, ferrariObj = null;
+function applyFloorCulling(floor) {
+  if (!furnGroups) return;
+  const ext = floor === 'exterior';
+  furnGroups['1np'].visible = floor === '1np' || ext;
+  furnGroups['2np'].visible = floor === '2np' || ext;
+  furnGroups['1pp'].visible = floor === '1pp' || ext;          // exterior keeps the garage (workbench, EV wallbox, CAME door) ...
+  if (techGroup) techGroup.visible = floor === '1pp';          // ... but hides the tech-room + spa internals
+  if (spaGroup) spaGroup.visible = floor === '1pp';
+  if (ferrariObj) ferrariObj.visible = floor === '1pp' || (ext && garageDoorOpenFrac > 0.001);   // Ferrari lives behind the CAME door: drawn in 1PP, or from outside once the door lifts
+  if (roborockObj) roborockObj.visible = floor === '1np' || ext;
+}
 function setFloor(floor, moveCam = true) {
   currentFloor = floor;
   markShadowDirty();
+  applyFloorCulling(floor);
   const rule = FLOOR_RULES[floor] || FLOOR_RULES.exterior;
   for (const name in groups) groups[name].visible = !rule.hide.includes(name);
   const basement = floor === '1pp';
@@ -440,7 +449,7 @@ function setView(key, animate = true) {
   setFloor(v.floor, false);
   document.querySelectorAll('.focus-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === key));
   if (animate) flyTo(v.pos, v.tgt);
-  else { camAnim = null; camera.position.set(...v.pos); controls.target.set(...v.tgt); controls.update(); if (cutaway) cutaway.update(camera, controls, true); }
+  else { camAnim = null; camera.position.set(...v.pos); controls.target.set(...v.tgt); controls.update(); if (cutaway) { cutaway.update(camera, controls, true); cutaway.consumeShadowDirty(); markShadowDirty(); } }
   requestRender();
 }
 
@@ -457,11 +466,10 @@ function hudSet(el, txt) {
     hudPending.clear();
   }, 500);
 }
-// ---- lighting application (cheap: ~16 lights, no allocations besides colour sets) --------------
+// ---- lighting application (cheap: virtual emitters folded into 3 real PointLights, no allocations besides colour sets) --------------
 const _c = new THREE.Color();
 function applyLighting() {
   const m = MOODS[currentMood];
-  markShadowDirty();
   scene.background.setHex(m.bg);
   skyUniforms.uTop.value.setHex(m.top);
   skyUniforms.uHorizon.value.setHex(m.horizon);
@@ -521,6 +529,7 @@ function applyLighting() {
     spaRefs.steam.visible = saunaOn && SYS.sauna.steam;
   }
   saunaLamp.intensity = saunaOn ? (SYS.sauna.led ? 4.2 : 2.4) : 0;
+  syncLightRig();
   emissiveMats.screen.forEach((mat) => {
     mat.emissive.setHex(devMap.tv.on ? 0x3f7eff : 0x0b0e14);
     mat.emissiveIntensity = devMap.tv.on ? 2.8 : 0.15;
@@ -546,6 +555,7 @@ function setMood(mood) {
   const m = MOODS[mood];
   if (!m) return;
   currentMood = mood;
+  markShadowDirty();   // the sun direction changes with the scene: the ONE legitimate shadow refresh besides floor / door changes
   for (const [id, val] of Object.entries(m.overrides)) if (devMap[id]) devMap[id].on = val;
   for (const d of DEVICES) if (d.cat === 'light') { d.kelvin = m.kelvin; d.bright = d.id === 'bollards' ? 1 : m.bright; }
   if (mood === 'away') { SYS.pool.cover = true; SYS.ev.charging = false; SYS.jacuzzi.jets = false; }
@@ -677,7 +687,7 @@ function prepareLawn(mesh) {
 // 7. LANDSCAPING, CAR & ROBOROCK (Safari-safe GLBs) + FURNISHING + TECH ROOMS
 // ============================================================
 // Collapse a many-mesh GLB (car: 58 meshes, roborock: 120) into one mesh per material -> far fewer draw calls.
-function mergeByMaterial(root) {
+function mergeByMaterial(root, cast = true) {
   root.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const buckets = new Map();
@@ -705,7 +715,7 @@ function mergeByMaterial(root) {
   for (const { mat, geos } of buckets.values()) {
     const merged = mergeGeometries(geos, false);
     if (!merged) continue;
-    const m = new THREE.Mesh(merged, mat); m.castShadow = true; m.receiveShadow = true; out.add(m);
+    const m = new THREE.Mesh(merged, mat); m.castShadow = cast; m.receiveShadow = true; out.add(m);
   }
   return out;
 }
@@ -764,31 +774,32 @@ function buildMeadow() {
   };
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), pv = new THREE.Vector3(), sv = new THREE.Vector3(), col = new THREE.Color();
 
-  // 2,400 swaying grass tufts (3 crossed tapered blades each)
+  // 2,200 swaying grass tufts: TWO crossed, tapered, 2-segment quads = 8 tris per tuft (was 24)
   const parts = [];
-  for (let k = 0; k < 3; k++) {
-    const bg = new THREE.PlaneGeometry(0.075, 1, 1, 4), p = bg.attributes.position, cols = [];
+  for (let k = 0; k < 2; k++) {
+    const bg = new THREE.PlaneGeometry(0.17, 1, 1, 2), p = bg.attributes.position, cols = [];
     for (let i = 0; i < p.count; i++) {
       const y = p.getY(i) + 0.5;
-      p.setX(i, p.getX(i) * (1 - 0.88 * y)); p.setY(i, y); p.setZ(i, y * y * 0.14 * (k % 2 ? -1 : 1));
+      p.setX(i, p.getX(i) * (1 - 0.9 * y)); p.setY(i, y); p.setZ(i, y * y * 0.13 * (k % 2 ? -1 : 1));
       col.setRGB(0.55 + 0.45 * y, 0.6 + 0.4 * y, 0.45 + 0.3 * y); cols.push(col.r, col.g, col.b);
     }
-    bg.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3)); bg.rotateY(k * Math.PI / 3); parts.push(bg);
+    bg.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3)); bg.rotateY(k * Math.PI / 2 + 0.35); parts.push(bg);
   }
-  const grass = new THREE.InstancedMesh(mergeGeometries(parts), windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.92, envMapIntensity: 0.15 }), 1.0), 2400);
+  const GRASS_N = 2200;
+  const grass = new THREE.InstancedMesh(mergeGeometries(parts), windify(new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.92, envMapIntensity: 0.15 }), 1.0), GRASS_N);
   const blade = [0x6f8f3c, 0x86a047, 0xa8a45a, 0xc9b562, 0x7d9a45, 0x93a84e, 0x5f8a3a];
-  spots(2400).forEach(([x, y, z], i) => {
+  spots(GRASS_N).forEach(([x, y, z], i) => {
     const h = 0.55 + Math.random() * 0.75, w = 0.8 + Math.random() * 0.7;
     grass.setMatrixAt(i, m4.compose(pv.set(x, y, z), q.setFromEuler(e.set(0, Math.random() * 6.283, 0)), sv.set(w, h, w)));
     grass.setColorAt(i, col.setHex(blade[(Math.random() * blade.length) | 0]).offsetHSL(0, 0, (Math.random() - 0.5) * 0.06));
   });
-  grass.instanceMatrix.needsUpdate = true; grass.instanceColor.needsUpdate = true; grass.frustumCulled = false; grass.name = 'Meadow_Grass'; g.add(grass);
+  grass.instanceMatrix.needsUpdate = true; grass.instanceColor.needsUpdate = true; grass.frustumCulled = false; grass.name = 'Meadow_Grass'; grass.castShadow = false; g.add(grass);
 
-  // 1,200 wildflowers: slender stem + coloured head, same wind function
-  const stemGeo = new THREE.CylinderGeometry(0.005, 0.009, 0.62, 4).translate(0, 0.31, 0);
-  const headGeo = mergeGeometries([new THREE.SphereGeometry(0.05, 9, 5).scale(1, 0.42, 1).translate(0, 0.64, 0), new THREE.SphereGeometry(0.026, 6, 4).translate(0, 0.655, 0)].map((x) => x.toNonIndexed()));
-  const stems = new THREE.InstancedMesh(stemGeo, windify(new THREE.MeshStandardMaterial({ color: 0x4f7c36, roughness: 0.9 }), 0.65), 1200);
-  const heads = new THREE.InstancedMesh(headGeo, windify(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, side: THREE.DoubleSide, emissive: 0x111111 }), 0.65), 1200);
+  // 1,200 wildflowers: 1 slender stem quad (2 tris) + 1 tilted hexagonal bloom (6 tris) = 8 tris, same wind function
+  const stemGeo = new THREE.PlaneGeometry(0.016, 0.64, 1, 1).translate(0, 0.32, 0);
+  const headGeo = new THREE.CircleGeometry(0.058, 6).rotateX(-Math.PI / 2 + 0.5).translate(0, 0.65, 0);
+  const stems = new THREE.InstancedMesh(stemGeo, windify(new THREE.MeshStandardMaterial({ color: 0x4f7c36, roughness: 0.9, side: THREE.DoubleSide }), 0.65), 1200);
+  const heads = new THREE.InstancedMesh(headGeo, windify(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, side: THREE.DoubleSide, emissive: 0x161616 }), 0.65), 1200);
   const petals = [0xd8201c, 0xc81d25, 0xf4f2ea, 0xffffff, 0xf2d13a, 0x4a68d8, 0x5b7fe0, 0xf5c518, 0x9a6bc0, 0x7a62b8];   // poppy · daisy · cornflower · buttercup · clover/sage
   spots(1200).forEach(([x, y, z], i) => {
     const sc = 0.7 + Math.random() * 0.65;
@@ -796,7 +807,7 @@ function buildMeadow() {
     stems.setMatrixAt(i, m4); heads.setMatrixAt(i, m4);
     heads.setColorAt(i, col.setHex(petals[(Math.random() * petals.length) | 0]));
   });
-  for (const m of [stems, heads]) { m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; g.add(m); }
+  for (const m of [stems, heads]) { m.instanceMatrix.needsUpdate = true; m.frustumCulled = false; m.castShadow = false; g.add(m); }
   heads.instanceColor.needsUpdate = true; stems.name = 'Meadow_Stems'; heads.name = 'Meadow_Flowers';
   return g;
 }
@@ -861,53 +872,76 @@ async function populateAssets() {
   landGroup.name = 'Group_Landscaping';
   scene.add(landGroup);
 
-  const loadModel = (file) => new Promise((resolve) => {
-    gltfLoader.load(`./models/${file}`, (g) => {
-      g.scene.traverse((o) => {
-        if (o.isMesh) {
-          o.castShadow = true;
-          o.receiveShadow = true;
-          if (o.material && o.material.isMeshStandardMaterial) o.material.envMapIntensity = 0.45;
-        }
-      });
-      resolve(g.scene);
-    }, undefined, () => resolve(null));
-  });
-
-  const [olive, spread, leafy, fern, hosta, grass, bloom] = await Promise.all([
-    loadModel('tree_olive.glb'), loadModel('tree_spread.glb'), loadModel('shrub_leafy.glb'), loadModel('shrub_fern.glb'),
-    loadModel('shrub_hosta.glb'), loadModel('shrub_grass.glb'), loadModel('shrub_bloom.glb'),
-  ]);
-
-  function placeClone(proto, x, z, scale = 1, rotY = 0, yOff = -0.04, parent = landGroup) {
-    if (!proto) return null;
-    const c = proto.clone(true);
-    c.position.set(x, groundYAt(x, z, -0.4) + yOff, z);
-    c.scale.setScalar(scale);
-    c.rotation.y = rotY;
-    parent.add(c);
-    return c;
+  // ---- Low-poly architectural landscaping (procedural, ~12 k tris in total; was 560 k tris of scanned GLB foliage) ----
+  // Faceted icosahedron / dodecahedron canopies (flat shaded), merged by material; only the 5 hero trees nearest the villa cast shadows.
+  const LEAF = [0x58803c, 0x6b9444, 0x47703a, 0x7c9a52].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.92, flatShading: true, envMapIntensity: 0.3 }));
+  const LEAF_SILVER = new THREE.MeshStandardMaterial({ color: 0x8aa06a, roughness: 0.9, flatShading: true, envMapIntensity: 0.3 });
+  const BARK = new THREE.MeshStandardMaterial({ color: 0x5a4332, roughness: 1, flatShading: true });
+  const BLADE = new THREE.MeshStandardMaterial({ color: 0x8a9e55, roughness: 0.9, side: THREE.DoubleSide, flatShading: true });
+  const BLOOM = [0xe9a8c4, 0xf3e3a0, 0xd9739a].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.7, flatShading: true }));
+  const jit = (x, y, z) => Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453 % 1;   // deterministic per-position hash -> identical vertices move together
+  function blob(mat, r, x, y, z, detail = 1, sy = 0.85, dodeca = false) {
+    const geo = dodeca ? new THREE.DodecahedronGeometry(r, detail) : new THREE.IcosahedronGeometry(r, detail), p = geo.attributes.position;
+    for (let i = 0; i < p.count; i++) { const k = 1 + 0.16 * jit(p.getX(i), p.getY(i), p.getZ(i)); p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * sy, p.getZ(i) * k); }
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); return m;
   }
+  function buildTree(kind, matA, matB) {
+    const g = new THREE.Group();
+    const th = kind === 'olive' ? 1.25 : 1.6;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.15, th, 6), BARK); trunk.position.y = th / 2; g.add(trunk);
+    if (kind === 'olive') {       // compact silvery olive crown
+      g.add(blob(matA, 0.95, 0, th + 0.55, 0), blob(matB, 0.7, 0.55, th + 0.2, 0.2), blob(matB, 0.65, -0.5, th + 0.35, -0.25), blob(matA, 0.5, 0.05, th + 1.15, 0.1));
+    } else {                      // broad spreading shade tree
+      g.add(blob(matA, 1.35, 0, th + 0.85, 0), blob(matB, 1.0, 1.0, th + 0.5, 0.3), blob(matB, 0.95, -0.95, th + 0.55, -0.35), blob(matA, 0.85, 0.2, th + 1.65, 0.1));
+    }
+    return g;
+  }
+  function buildShrub(kind) {
+    const g = new THREE.Group();
+    if (kind === 'leafy') { g.add(blob(LEAF[0], 0.5, 0, 0.38, 0), blob(LEAF[1], 0.36, 0.38, 0.28, 0.12), blob(LEAF[2], 0.32, -0.34, 0.26, -0.1)); }
+    else if (kind === 'hosta') { for (let i = 0; i < 5; i++) { const a = i * 1.2566; g.add(blob(LEAF[i % 3 === 0 ? 3 : 1], 0.26, Math.cos(a) * 0.28, 0.17, Math.sin(a) * 0.28, 1, 0.55, true)); } }
+    else if (kind === 'bloom') { g.add(blob(LEAF[2], 0.42, 0, 0.32, 0)); for (let i = 0; i < 6; i++) { const a = i * 1.047 + 0.3; g.add(blob(BLOOM[i % 3], 0.1, Math.cos(a) * 0.3, 0.52 + (i % 2) * 0.1, Math.sin(a) * 0.3, 0, 1, true)); } }
+    else {                        // fern / ornamental grass: fan of crossed tapered blades
+      const n = kind === 'grass' ? 7 : 5;
+      for (let i = 0; i < n; i++) {
+        const bg = new THREE.PlaneGeometry(0.1, kind === 'grass' ? 0.9 : 0.7, 1, 1), p = bg.attributes.position;
+        for (let v = 0; v < p.count; v++) { const t = p.getY(v) + (kind === 'grass' ? 0.45 : 0.35); p.setX(v, p.getX(v) * (1 - 0.8 * t)); }
+        bg.translate(0, kind === 'grass' ? 0.45 : 0.35, 0); bg.rotateZ(((i % 3) - 1) * 0.28); bg.rotateY(i * (Math.PI / n) * 2);
+        g.add(new THREE.Mesh(bg, kind === 'grass' ? BLADE : LEAF[i % 2 ? 0 : 3]));
+      }
+    }
+    return g;
+  }
+  const heroRoot = new THREE.Group(), farRoot = new THREE.Group(), shrubRoot = new THREE.Group();
+  const place = (obj, x, z, scale, rotY, yOff, parent) => { obj.position.set(x, groundYAt(x, z, -0.4) + yOff, z); obj.scale.setScalar(scale); obj.rotation.y = rotY; parent.add(obj); };
   const trees = [
-    [olive, -6.5, -4.0, 1.35, 0.4], [spread, -5.8, -14.8, 1.25, 1.8], [olive, -4.5, 6.8, 1.20, 2.5], [spread, 1.2, 14.2, 1.15, 0.9],
-    [olive, 21.8, 4.5, 1.30, 1.2], [spread, 22.8, -6.8, 1.35, 3.1], [olive, 22.5, -18.5, 1.25, 4.2], [spread, 4.2, -20.8, 1.18, 2.1],
-    [olive, -9.5, -10.5, 1.45, 5.0], [spread, 19.5, 12.5, 1.22, 0.7],
+    ['olive', -6.5, -4.0, 1.35, 0.4], ['spread', -5.8, -14.8, 1.25, 1.8], ['olive', -4.5, 6.8, 1.20, 2.5], ['spread', 1.2, 14.2, 1.15, 0.9],
+    ['olive', 21.8, 4.5, 1.30, 1.2], ['spread', 22.8, -6.8, 1.35, 3.1], ['olive', 22.5, -18.5, 1.25, 4.2], ['spread', 4.2, -20.8, 1.18, 2.1],
+    ['olive', -9.5, -10.5, 1.45, 5.0], ['spread', 19.5, 12.5, 1.22, 0.7],
   ];
-  for (const [proto, x, z, sc, ry] of trees) placeClone(proto, x, z, sc, ry, -0.08);
+  const HC = { x: 6, z: -6 };
+  const byDist = trees.map((t, i) => [Math.hypot(t[1] - HC.x, t[2] - HC.z), i]).sort((a, b2) => a[0] - b2[0]);
+  const hero = new Set(byDist.slice(0, 5).map((d) => d[1]));
+  trees.forEach(([kind, x, z, sc, ry], i) => {
+    const isHero = hero.has(i);
+    // hero trees share 2 leaf materials -> at most 3 merged shadow-casting meshes in total
+    place(buildTree(kind, isHero ? LEAF[kind === 'olive' ? 0 : 1] : (kind === 'olive' ? LEAF_SILVER : LEAF[(i % 3)]), isHero ? LEAF[kind === 'olive' ? 1 : 0] : LEAF[(i + 1) % 4]), x, z, sc, ry, -0.08, isHero ? heroRoot : farRoot);
+  });
   const shrubs = [
-    [leafy, -1.2, -2.0, 0.95, 0.3], [fern, -1.1, -3.6, 1.05, 1.1], [hosta, -1.1, -5.1, 1.1, 2.0], [leafy, -1.2, -6.8, 1.00, 0.8],
-    [bloom, -1.0, -8.2, 1.15, 1.7], [grass, -1.2, -9.8, 1.1, 0.4], [hosta, -1.1, -11.2, 1.0, 2.4],
-    [grass, 1.3, 2.4, 1.05, 0.5], [fern, 3.1, 3.1, 0.95, 1.8],   // (no shrubs in the open outside parking X 2.2..10.3 / Z 7.7..18.5)
-    [leafy, 16.8, 5.5, 1.05, 0.6], [grass, 16.8, 2.2, 1.1, 1.5], [fern, 16.9, -1.2, 1.05, 2.7], [hosta, 16.8, -4.6, 1.05, 0.9], [bloom, 16.9, -7.2, 1.1, 1.9],
-    [grass, 19.2, -10.5, 1.15, 0.3], [leafy, 19.3, -13.0, 1.1, 1.7], [fern, 19.2, -15.5, 1.1, 2.9], [hosta, 16.5, -18.3, 1.15, 0.8], [bloom, 14.5, -18.2, 1.1, 2.1],
-    [grass, 1.5, -15.8, 1.05, 0.4], [hosta, 4.2, -16.0, 1.1, 1.6], [bloom, 7.5, -16.1, 1.15, 2.5], [fern, 10.2, -15.9, 1.05, 0.9], [leafy, -0.5, -14.8, 1.0, 1.4],
+    ['leafy', -1.2, -2.0, 0.95, 0.3], ['fern', -1.1, -3.6, 1.05, 1.1], ['hosta', -1.1, -5.1, 1.1, 2.0], ['leafy', -1.2, -6.8, 1.00, 0.8],
+    ['bloom', -1.0, -8.2, 1.15, 1.7], ['grass', -1.2, -9.8, 1.1, 0.4], ['hosta', -1.1, -11.2, 1.0, 2.4],
+    ['grass', 1.3, 2.4, 1.05, 0.5], ['fern', 3.1, 3.1, 0.95, 1.8],   // (no shrubs in the open outside parking X 2.2..10.3 / Z 7.7..18.5)
+    ['leafy', 16.8, 5.5, 1.05, 0.6], ['grass', 16.8, 2.2, 1.1, 1.5], ['fern', 16.9, -1.2, 1.05, 2.7], ['hosta', 16.8, -4.6, 1.05, 0.9], ['bloom', 16.9, -7.2, 1.1, 1.9],
+    ['grass', 19.2, -10.5, 1.15, 0.3], ['leafy', 19.3, -13.0, 1.1, 1.7], ['fern', 19.2, -15.5, 1.1, 2.9], ['hosta', 16.5, -18.3, 1.15, 0.8], ['bloom', 14.5, -18.2, 1.1, 2.1],
+    ['grass', 1.5, -15.8, 1.05, 0.4], ['hosta', 4.2, -16.0, 1.1, 1.6], ['bloom', 7.5, -16.1, 1.15, 2.5], ['fern', 10.2, -15.9, 1.05, 0.9], ['leafy', -0.5, -14.8, 1.0, 1.4],
   ];
-  for (const [proto, x, z, sc, ry] of shrubs) placeClone(proto, x, z, sc, ry, -0.05);
-
-  // bake all trees/shrubs into one mesh per material (~170 draw calls -> a dozen)
-  const bakedLand = mergeByMaterial(landGroup);
-  landGroup.clear();
-  bakedLand.children.slice().forEach((c) => landGroup.add(c));
+  for (const [kind, x, z, sc, ry] of shrubs) place(buildShrub(kind), x, z, sc, ry, -0.05, shrubRoot);
+  // bake into one mesh per material: hero trees cast shadows, everything else is shadow-free
+  farRoot.add(...shrubRoot.children.slice());   // far trees + shrubs share materials -> one shadow-free bake
+  const bakedHero = mergeByMaterial(heroRoot, true), bakedFar = mergeByMaterial(farRoot, false);
+  [bakedHero, bakedFar].forEach((r) => r.children.slice().forEach((c) => landGroup.add(c)));
+  applyTextureQuality(landGroup);
 
   // Roborock in the living room
   roborockObj = buildRobot();
@@ -922,13 +956,18 @@ async function populateAssets() {
     gltfLoader, scene, floors: { Floor_1NP: groups.Floor_1NP, Floor_2NP: groups.Floor_2NP, Floor_1PP: groups.Floor_1PP, Group_GreenRoof: groups.Group_GreenRoof },
     registerWarm: (mat) => emissiveMats.warm.push(mat),
     registerScreen: (mat) => emissiveMats.screen.push(mat),
+    maxAniso: MAX_ANISO,
   });
   furnRefs = furn.refs;
+  furnGroups = furn.furnGroups;
   furn.pickables.forEach((p) => pickables.push(p));
   glowRefs = furnRefs.glows;
   // Studio-quality Ferrari parked INSIDE the garage (X 9.6..15.5, door at Z 7.55): nose points outward (+Z) toward the CAME door, wheels flush on Y -2.70
   loadBrandedGLB('./models/branded/ferrari.glb', groups.Floor_1PP || scene, {
     x: 12.50, y: -2.70, z: 3.65, rotY: Math.PI, targetSize: 4.52, envMapIntensity: 0.85, floorTag: '1pp', dev: 'ev', pickables,
+    // the cabin is never seen through the tinted glass: drop the 150 k-tri interior + brake discs (~35 % of the car)
+    prune: /^(interior_light|interior_dark|leather|steering|carpet|trim|carbon_fibre_trim|brake$)/,
+    onLoaded: (w) => { ferrariObj = w; applyFloorCulling(currentFloor); },
   });
   // flush paver driveway + guest bay + walkway (above the carved lawn, always visible incl. the basement view)
   const driveway = buildDriveway((mat) => emissiveMats.warm.push(mat));
@@ -940,11 +979,12 @@ async function populateAssets() {
   if (cutaway) { garageDoor.panels.forEach((p) => cutaway.adopt(p, '1pp', 'N')); cutaway.adopt(garageDoor.tracks, '1pp', 'N'); }
   garageDoor.setOpen(garageDoorOpenFrac);
   const tech = buildTechRooms(groups.Floor_1PP || scene);
-  techRefs = tech.refs;
+  techRefs = tech.refs; techGroup = tech.group;
   tech.pickables.forEach((p) => pickables.push(p));
   // 1PP luxury spa + cedar Finnish sauna (clickable cabin -> device 'sauna')
   const spa = await buildSpaSauna(groups.Floor_1PP || scene, { registerWarm: (mat) => emissiveMats.warm.push(mat), pickables });
-  spaRefs = spa.refs;
+  spaRefs = spa.refs; spaGroup = spa.group;
+  applyFloorCulling(currentFloor);
   // Wallachian meadow, rolling Valašsko hills + spruce ridges (all GPU-instanced; wind sway is a shared vertex-shader uniform)
   meadowGroup = buildMeadow(); scene.add(meadowGroup);
   hillsGroup = buildHills(); scene.add(hillsGroup);
@@ -963,6 +1003,13 @@ basementGround.position.set(8, -3.06, -4);
 basementGround.receiveShadow = true;
 basementGround.visible = false;
 scene.add(basementGround);
+
+// Only major structural meshes cast shadows into the (static) 1024² sun shadow map: 39 walls / slabs / roof / parapet meshes.
+const SHADOW_CASTERS = /^(?:1NP_W1_(?!.*(?:frame|glass|hardware))|1PP_W1PP_(?!.*(?:frame|glass))|1PP_WG_[NSEW]$|2NP_W2_(?!.*(?:frame|glass|hardware))|(?:1NP|2NP|1PP)_Slab_(?!.*finish)|1NP_Column$|1NP_North_Facade_Pilasters$|1PP_Entrance_Canopy_Slab$|ROOF_Roof$|ROOF_Dormer_Roof$|ROOF_Chimney_Top$|GREENROOF_GreenRoof_Slab$|GREENROOF_Parapet$)/;
+// Flat surfaces laid ON TOP of another surface: depth-biased so they can never Z-fight with their host at any distance
+const OVERLAY_NAMES = /Water|Coping|Deck|Pavement|Tiles|Finish|_finish|Rug|Liner|Gravel|Sedum|Patches|LED|Retaining_Skirt/;
+
+const KEEP_SEPARATE = /^(?:POOL_|GREENROOF_Jacuzzi|1NP_Fireplace|SOLAR_|1PP_Entrance_Door|TERRAIN_Bollard|TERRAIN_Lawn|ROOF_Skylight)/;
 
 // pickable villa meshes by node name -> device id
 function nameDev(name, pt) {
@@ -985,8 +1032,9 @@ gltfLoader.load(
       if (obj.name === 'POOL_Enclosure_Polycarbonate' || obj.name === 'POOL_Enclosure_Ribs') poolEnclosure.push(obj);
       if (obj.isMesh) {
         const isGlass = obj.name.includes('Glass') || obj.name.includes('Water') || obj.name.includes('Polycarbonate');
-        obj.castShadow = !isGlass && !obj.name.includes('Lawn');
+        obj.castShadow = SHADOW_CASTERS.test(obj.name) && !isGlass;   // <= 45 hero architectural shadow casters (walls / slabs / roof / parapet)
         obj.receiveShadow = true;
+        if (OVERLAY_NAMES.test(obj.name)) (Array.isArray(obj.material) ? obj.material : [obj.material]).forEach((m) => m && overlayMat(m));
         if (Array.isArray(obj.material)) obj.material.forEach(upgradeMaterial);
         else upgradeMaterial(obj.material);
         const mn = Array.isArray(obj.material) ? '' : (obj.material && obj.material.name);
@@ -1001,12 +1049,21 @@ gltfLoader.load(
       if (!o) { console.warn('HIDDEN_GLB_NODES: node not found', n); return; }
       o.traverse((c) => { c.visible = false; c.layers.set(31); });
     });
+    applyTextureQuality(villaRoot, MAX_ANISO);
     scene.add(villaRoot);
     villaRoot.updateMatrixWorld(true);
     // pool enclosure slides along its tracks (scale about the parked end)
     poolEnclosure.forEach((o) => { o.userData.z0 = -17.4; });
 
     cutaway = createCutaway(villaRoot);
+    // Draw-call collapse: static shell meshes that share a material AND a cutaway clip group (and parent floor) become ONE mesh.
+    // Interactive / animated / raycast-by-name nodes (pool, jacuzzi, fireplace, solar, entrance, bollards, lawn) stay untouched.
+    mergeStaticMeshes(villaRoot, {
+      targetOf: (o) => o.parent,
+      filter: (o) => !KEEP_SEPARATE.test(o.name) && o !== lawnMesh,
+      extraKey: (o) => (o.userData.cutGroup ? o.userData.cutGroup.floor + o.userData.cutGroup.dir : ''),
+      onMerged: (m, sample) => { if (sample.userData.cutGroup) m.userData.cutGroup = sample.userData.cutGroup; },
+    });
     setFloor('1np', false);
     camera.position.set(...CAM_VIEWS['1np'].pos);
     controls.target.set(...CAM_VIEWS['1np'].tgt);
@@ -1246,7 +1303,7 @@ document.getElementById('qa-alllights').addEventListener('click', () => {
 });
 document.getElementById('btn-devices').addEventListener('click', toggleDrawer);
 document.getElementById('status-pill').addEventListener('click', toggleDrawer);
-document.getElementById('bridge-pill').addEventListener('click', toggleDrawer);
+document.getElementById('bridge-pill').addEventListener('click', () => { toggleDrawer(); probeBridgeOnDemand(); });   // the ONLY way the bridge is probed off-localhost
 document.getElementById('pop-close').addEventListener('click', closeDrawer);
 document.querySelectorAll('.cam-chip[data-cam]').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.cam)));
 
@@ -1295,7 +1352,11 @@ function tick(now) {
     if (t < 1) keepGoing = true; else camAnim = null;
   }
   if (controls.update()) keepGoing = true;
-  if (cutaway && cutaway.update(camera, controls)) { keepGoing = true; markShadowDirty(); }
+  if (cutaway) {
+    if (cutaway.update(camera, controls)) keepGoing = true;
+    // shadows are re-rendered ONLY when a wall's cut height really changed (> 5 cm) - never during a plain camera orbit
+    if (cutaway.consumeShadowDirty()) markShadowDirty();
+  }
 
   // CAME sectional garage door: constant-speed travel (3.4 s), eased into the articulated L-curve by garageDoor.setOpen
   const tOpen = devMap.garageDoor.on ? 1 : 0;
@@ -1306,13 +1367,13 @@ function tick(now) {
     garageDoorOpenFrac = Math.abs(tOpen - garageDoorOpenFrac) <= step ? tOpen : garageDoorOpenFrac + Math.sign(tOpen - garageDoorOpenFrac) * step;
     SYS.garage.frac = garageDoorOpenFrac;
     if (garageDoor) garageDoor.setOpen(garageDoorOpenFrac);
-    markShadowDirty();
+    if (ferrariObj && ferrariObj.visible !== (currentFloor === '1pp' || (currentFloor === 'exterior' && garageDoorOpenFrac > 0.001))) applyFloorCulling(currentFloor);
+    if (garageDoorOpenFrac === tOpen) markShadowDirty();   // the door is not a shadow caster: refresh once, when it settles
     keepGoing = true;
   } else garageDoorT = 0;
   // Pool cover: retractable enclosure slides over the water
   const tCover = SYS.pool.cover ? 1 : 0;
   if (Math.abs(poolCoverFrac - tCover) > 0.004) {
-    markShadowDirty();
     poolCoverFrac += (tCover - poolCoverFrac) * 0.08;
     const s = 1 + poolCoverFrac * 1.5;
     for (let i = 0; i < poolEnclosure.length; i++) { const o = poolEnclosure[i]; o.scale.z = s; o.position.z = o.userData.z0 * (1 - s); }
@@ -1326,7 +1387,6 @@ function tick(now) {
     keepGoing = true;
   }
   if (devMap.roborock.on && roborockObj) {
-    markShadowDirty();
     roborockPhase += 0.014;
     roborockObj.position.x = 4.2 + Math.cos(roborockPhase) * 1.45;
     roborockObj.position.z = -8.4 + Math.sin(roborockPhase * 1.3) * 1.35;
@@ -1360,6 +1420,7 @@ function tick(now) {
           k.scale.set(1 - (f - 1) * 0.35, f, 1 - (f - 1) * 0.35); k.position.y = k.userData.h * f / 2; k.rotation.z = Math.sin(t * 5 + ph) * 0.1;
         }
         roomLights.fireplace.intensity = fireBase * (0.88 + 0.14 * Math.sin(t * 11) + 0.08 * Math.sin(t * 23.7));
+        syncLightRig();
         keepGoing = true;
       }
       if (furnRefs.jacWater && lightOn(devMap.jacuzzi)) {
@@ -1375,6 +1436,7 @@ function tick(now) {
   }
 
   renderer.render(scene, camera);
+  updatePinsIfCameraMoved();
 
   if (lastFrameT) { frameTimes[frameIdx] = now - lastFrameT; frameIdx = (frameIdx + 1) % frameTimes.length; if (frameCount < frameTimes.length) frameCount++; }
   lastFrameT = keepGoing ? now : 0;
@@ -1386,6 +1448,8 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  vpW = window.innerWidth; vpH = window.innerHeight;   // cached ONCE per resize - never read from layout while orbiting
+  pinsDirty = true;
   requestRender();
 });
 
@@ -1439,21 +1503,23 @@ const PIN_DEFS = [
   { f: '1pp', id: 'poolTech', label: 'Pool Tech', icon: 'tech', p: [14.3, -0.6, -8.35] },
 ];
 const pinLayer = document.getElementById('pin-layer');
-let pinsVisible = true, pinsActiveFloor = null;
+let pinsVisible = true;
+let vpW = window.innerWidth, vpH = window.innerHeight;      // viewport cache (updated on resize only)
 const pinEls = PIN_DEFS.map((d) => {
   const el = document.createElement('button');
   el.className = 'pin'; el.hidden = true; el.type = 'button';
   el.innerHTML = `<span class="pin-in"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[d.icon]}"/></svg><span class="pin-name">${d.label}</span><span class="pin-dot"></span><span class="pin-rd"></span></span>`;
+  const P = { d, el, dot: el.querySelector('.pin-dot'), rd: el.querySelector('.pin-rd'), lastTxt: null, lastOn: null, vis: false, sx: 0, sy: 0, lastX: NaN, lastY: NaN };
   el.addEventListener('click', (e) => {
     e.stopPropagation();
-    const r = el.getBoundingClientRect();
-    if (!openDevice(d.id, r.left, r.top)) return;
-    const w = 300, x = Math.min(window.innerWidth - w - 12, Math.max(12, r.right + 10));
+    // pin screen position was cached by the projection pass: no layout read (getBoundingClientRect) anywhere
+    if (!openDevice(d.id, P.sx, P.sy - 30)) return;
+    const w = 300, x = Math.min(vpW - w - 12, Math.max(12, P.sx + 60));
     devCardEl.style.left = x + 'px';
-    devCardEl.style.top = Math.max(70, Math.min(window.innerHeight - 340, r.top - 20)) + 'px';
+    devCardEl.style.top = Math.max(70, Math.min(vpH - 340, P.sy - 50)) + 'px';
   });
   pinLayer.appendChild(el);
-  return { d, el, dot: el.querySelector('.pin-dot'), rd: el.querySelector('.pin-rd'), lastTxt: null, lastOn: null, vis: false };
+  return P;
 });
 const _pv = new THREE.Vector3();
 function updatePinState() {
@@ -1466,31 +1532,35 @@ function updatePinState() {
     if (txt !== P.lastTxt) { P.lastTxt = txt; P.rd.textContent = txt; P.rd.hidden = !txt; }
   }
 }
-let pinTimer = null, pinLast = 0;
+// Pins are projected INSIDE the render loop, and ONLY when the camera matrix actually changed (or floor / device state / viewport did).
+const _lastCamM = new Float32Array(16);
+let pinsDirty = true;
 function projectPins() {
-  pinTimer = null; pinLast = performance.now();
   const show = pinsVisible && sceneReady;
-  camera.updateMatrixWorld();
-  const W = window.innerWidth, H = window.innerHeight;
   for (const P of pinEls) {
     const want = show && P.d.f === currentFloor;
     if (!want) { if (P.vis) { P.vis = false; P.el.hidden = true; } continue; }
     _pv.set(...P.d.p).project(camera);
     const inView = _pv.z < 1 && Math.abs(_pv.x) < 1.05 && Math.abs(_pv.y) < 1.05;
     if (!inView) { if (P.vis) { P.vis = false; P.el.hidden = true; } continue; }
-    if (!P.vis) { P.vis = true; P.el.hidden = false; P.lastOn = null; P.lastTxt = null; }
-    P.el.style.transform = `translate3d(${Math.round((_pv.x * 0.5 + 0.5) * W)}px, ${Math.round((-_pv.y * 0.5 + 0.5) * H)}px, 0)`;
+    if (!P.vis) { P.vis = true; P.el.hidden = false; P.lastOn = null; P.lastTxt = null; P.lastX = NaN; }
+    P.sx = Math.round((_pv.x * 0.5 + 0.5) * vpW); P.sy = Math.round((-_pv.y * 0.5 + 0.5) * vpH);
+    if (P.sx !== P.lastX || P.sy !== P.lastY) { P.lastX = P.sx; P.lastY = P.sy; P.el.style.transform = `translate3d(${P.sx}px, ${P.sy}px, 0)`; }
   }
   updatePinState();
 }
-// throttled (~30 Hz) and ONLY driven by camera 'change' / floor / device state changes - never by the render loop
-function schedulePins() {
-  if (pinTimer !== null) return;
-  pinTimer = setTimeout(projectPins, Math.max(0, 33 - (performance.now() - pinLast)));
+function updatePinsIfCameraMoved() {
+  const e = camera.matrixWorldInverse.elements;
+  let moved = pinsDirty;
+  for (let i = 0; i < 16 && !moved; i++) if (e[i] !== _lastCamM[i]) moved = true;
+  if (!moved) return;
+  for (let i = 0; i < 16; i++) _lastCamM[i] = e[i];
+  pinsDirty = false;
+  projectPins();
 }
+// floor / device-state / visibility changes just flag the pins dirty and make sure one frame runs
+function schedulePins() { pinsDirty = true; requestRender(); }
 schedulePinsFn = schedulePins;
-controls.addEventListener('change', schedulePins);
-window.addEventListener('resize', schedulePins);
 setInterval(() => { if (pinsVisible && !document.hidden) updatePinState(); }, 1500);   // live readings (text only, no layout when unchanged)
 function setPinsVisible(v) {
   pinsVisible = !!v;
@@ -1503,7 +1573,7 @@ document.getElementById('btn-pins').addEventListener('click', () => setPinsVisib
 // Automated verification hooks
 window.__villaDebug = {
   focusRoom,
-  setGarageOpen: (f) => { devMap.garageDoor.on = f > 0.5; garageDoorOpenFrac = f; SYS.garage.frac = f; if (garageDoor) garageDoor.setOpen(f); markShadowDirty(); renderer.render(scene, camera); },
+  setGarageOpen: (f) => { devMap.garageDoor.on = f > 0.5; garageDoorOpenFrac = f; SYS.garage.frac = f; if (garageDoor) garageDoor.setOpen(f); applyFloorCulling(currentFloor); markShadowDirty(); renderer.render(scene, camera); },
   setPinsVisible,
   getPins: () => pinEls.filter((P) => P.vis).map((P) => P.d.id),
   getScene: () => scene,
@@ -1511,11 +1581,15 @@ window.__villaDebug = {
   getFPS,
   getDrawCalls: () => renderer.info.render.calls,
   // P0 perf telemetry for the verification script: expect < 150 draw calls and a locked 60 FPS
-  getPerf: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }),
+  getPerf: () => {
+    let pl = 0, casters = 0;
+    scene.traverse((o) => { if (o.isPointLight) pl++; if (o.isMesh && o.castShadow && visibleDeep(o)) casters++; });
+    return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, pointLights: pl, shadowCasters: casters };
+  },
   setFloor: (f) => setView(f === 'exterior' || FLOOR_RULES[f] ? f : '1np', false),
   setScene: (m) => setMood(m),
   openDevice: (id) => openDevice(id),
-  setCamera: (pos, tgt) => { camAnim = null; camera.position.set(...pos); controls.target.set(...tgt); controls.update(); if (cutaway) cutaway.update(camera, controls, true); renderer.render(scene, camera); },
+  setCamera: (pos, tgt) => { camAnim = null; camera.position.set(...pos); controls.target.set(...tgt); controls.update(); if (cutaway) { cutaway.update(camera, controls, true); if (cutaway.consumeShadowDirty()) markShadowDirty(); } renderer.render(scene, camera); pinsDirty = true; updatePinsIfCameraMoved(); },
   setContinuous: (v) => { continuous = !!v; requestRender(); },
   // draw-call breakdown by top-level group (debug only; traverses once on demand)
   getSceneStats: () => {
@@ -1533,7 +1607,7 @@ window.__villa = {
   setMood: (m) => setMood(m === 'work' ? 'day' : m),
   setView: (key) => setView(key === 'cutaway1np' ? '1np' : key === 'cutaway2np' ? '2np' : key === 'cutaway1pp' ? '1pp' : key, false),
   toggleDevice: (id) => toggleDevice(id),
-  renderNow: () => { if (cutaway) cutaway.update(camera, controls, true); renderer.render(scene, camera); },
+  renderNow: () => { if (cutaway) { cutaway.update(camera, controls, true); if (cutaway.consumeShadowDirty()) markShadowDirty(); } renderer.render(scene, camera); pinsDirty = true; updatePinsIfCameraMoved(); },
 };
 
 initBridge(devMap, () => { updateUIState(); requestRender(); });

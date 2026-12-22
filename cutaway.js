@@ -54,7 +54,7 @@ export function createCutaway(villaRoot) {
     const key = floor + dir;
     if (!byKey[key]) {
       const g = {
-        floor, dir, normal: NORMALS[dir] || null, cur: OPEN, target: OPEN,
+        floor, dir, normal: NORMALS[dir] || null, cur: OPEN, target: OPEN, shadowCur: OPEN,
         plane: new THREE.Plane(new THREE.Vector3(0, -1, 0), OPEN),
       };
       byKey[key] = g;
@@ -103,6 +103,10 @@ export function createCutaway(villaRoot) {
     });
   }
 
+  // Shadow-map refresh signal. The sun shadow map is static; it only needs a redraw when a wall's cut height really changed.
+  // A plain camera orbit that does not flip any wall target leaves this false -> zero shadow re-renders while dragging.
+  let shadowDirty = false;
+  const SHADOW_EPS = 0.05;
   let mode = 'exterior';
   let lastAz = 1e9;
   const tmp = new THREE.Vector3();
@@ -142,10 +146,16 @@ export function createCutaway(villaRoot) {
           if (g.target >= 20 && g.cur > g.target - 90) g.cur = g.target;
           g.plane.constant = g.cur;
           moving = true;
+          if (Math.abs(g.cur - g.shadowCur) > SHADOW_EPS) { g.shadowCur = g.cur; shadowDirty = true; }
         }
+      }
+      if (!moving) {   // glide finished: one last refresh so the settled wall height casts the exact final shadow
+        for (const g of groups) if (g.shadowCur !== g.cur) { g.shadowCur = g.cur; shadowDirty = true; }
       }
       return moving;
     },
+    // true (once) when a wall's cutaway height changed by > 5 cm since the last shadow refresh
+    consumeShadowDirty() { const d = shadowDirty; shadowDirty = false; return d; },
     // is a hit point on a clipped wall actually still visible? (used by click raycasts)
     isHitClipped(obj, point) {
       const g = obj.userData && obj.userData.cutGroup;

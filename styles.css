@@ -404,3 +404,94 @@ html, body {
 .pin-rd[hidden] { display: none; }
 .pin:not(.on) .pin-in { color: rgba(255, 255, 255, 0.6); }
 .pin.on.amber .pin-dot { background: #ffb347; box-shadow: 0 0 7px #ffb347; }
+
+/* ============================================================
+   v6 — Apple / Meng To obsidian-glass polish (ZERO backdrop-filter: solid translucent surfaces are free on the GPU)
+   ============================================================ */
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  --glass: rgba(13, 16, 23, 0.86);
+  --glass-hi: rgba(22, 27, 38, 0.92);
+  --stroke: rgba(255, 255, 255, 0.11);
+  --stroke-hi: rgba(255, 255, 255, 0.22);
+  --hilite: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --elev: 0 1px 2px rgba(0, 0, 0, 0.5), 0 12px 32px rgba(0, 0, 0, 0.42);
+  --amber: #ffb563;
+  --sky: #6cc8ff;
+  --ok: #3ddc84;
+}
+html, body { font-family: var(--font); font-feature-settings: "tnum" 0, "cv11" 1; letter-spacing: -0.006em; }
+button, input { font-family: inherit; }
+.active-count, .pin-rd, .cc-val, .cc-stat-v, .net-stat-v, .dev-state, .toast { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+
+.glass-pill { background: var(--glass); border: 1px solid var(--stroke); box-shadow: var(--hilite), var(--elev); }
+.brand-pill:hover, .icon-pill:hover, .bridge-pill:hover { background: var(--glass-hi); border-color: var(--stroke-hi); }
+.brand-name { letter-spacing: -0.015em; }
+.brand-dot { background: var(--amber); box-shadow: 0 0 0 3px rgba(255, 181, 99, 0.16), 0 0 10px rgba(255, 181, 99, 0.8); }
+.seg-btn.active { background: #f4f5f7; color: #0d1017; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+.icon-pill.active, .qa-btn.active { background: rgba(255, 181, 99, 0.16); border-color: rgba(255, 181, 99, 0.42); color: #ffd9a8; }
+#btn-pins.active { background: rgba(108, 200, 255, 0.16); border-color: rgba(108, 200, 255, 0.4); color: #d6f0ff; }
+.mood-btn, .seg-btn, .room-btn, .qa-btn { transition: background-color 0.15s ease, color 0.15s ease; }
+.mood-btn:active, .seg-btn:active, .room-btn:active, .qa-btn:active { transform: scale(0.97); }
+
+/* ---- layout: no overlaps at 1280x720 / 1440x900. Top bars wrap instead of colliding; room bar sits above the dock ---- */
+.top-left { max-width: calc(50vw - 24px); }
+.top-left .brand-pill { min-width: 0; }
+.active-count { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-right { max-width: calc(50vw - 8px); }
+.bottom-dock { bottom: 20px; }
+.room-bar { bottom: 74px; }
+.toast { bottom: 122px; background: var(--glass); border-color: var(--stroke); box-shadow: var(--hilite), var(--elev); }
+@media (max-width: 1100px) {
+  .top-left { max-width: calc(100vw - 36px); }
+  .top-right { top: 62px; max-width: calc(100vw - 36px); }
+}
+@media (max-width: 720px) { .room-bar { bottom: 78px; } }
+
+/* ---- surfaces: drawer / device card / modal ---- */
+.devices-popover, .dev-card, .modal-card {
+  background: var(--glass); border: 1px solid var(--stroke); border-radius: 20px;
+  box-shadow: var(--hilite), 0 2px 4px rgba(0, 0, 0, 0.5), 0 28px 64px rgba(0, 0, 0, 0.55);
+}
+.devices-popover { top: 66px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+.dev-card { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.18) transparent; }
+.pop-title, .cc-title { letter-spacing: -0.02em; font-weight: 650; }
+.pop-section-label { letter-spacing: 0.09em; }
+.dev-tile { background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.08); transition: background-color 0.15s ease, border-color 0.15s ease; }
+.dev-tile:hover { background: rgba(255, 255, 255, 0.09); }
+.dev-tile.on { background: rgba(255, 181, 99, 0.14); border-color: rgba(255, 181, 99, 0.42); }
+.cc-stat, .net-stat { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 12px; }
+.cc-stat { padding: 7px 4px; }
+
+/* ---- Apple toggle switch ---- */
+.cc-switch { width: 42px; height: 26px; background: rgba(120, 128, 145, 0.38); transition: background-color 0.18s ease; flex: none; }
+.cc-switch.on { background: var(--ok); }
+.cc-knob { top: 2px; left: 2px; width: 22px; height: 22px; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35); transition: transform 0.18s cubic-bezier(0.3, 0.9, 0.3, 1.1); }
+.cc-switch.on .cc-knob { transform: translateX(16px); }
+.cc-switch:active .cc-knob { width: 26px; }
+.cc-switch.on:active .cc-knob { transform: translateX(12px); }
+
+/* ---- accent range slider: filled track via --pct, crisp thumb ---- */
+.cc-slider { height: 6px; background: linear-gradient(90deg, var(--amber) var(--pct, 50%), rgba(255, 255, 255, 0.16) var(--pct, 50%)); }
+.cc-slider.grad { height: 8px; }
+.cc-slider::-webkit-slider-thumb { width: 20px; height: 20px; background: #fff; border: 0; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.5); transition: transform 0.12s ease; }
+.cc-slider:active::-webkit-slider-thumb { transform: scale(1.12); }
+.cc-slider::-moz-range-thumb { width: 20px; height: 20px; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+.cc-slider::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--amber); }
+.cc-seg { background: rgba(255, 255, 255, 0.07); }
+.cc-seg-btn.active { background: #f4f5f7; color: #0d1017; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); }
+
+/* ---- polished 3D smart pins: compact obsidian pill, glowing status dot, hover lift, high-contrast active ---- */
+.pin-in { gap: 6px; padding: 5px 10px 5px 8px; background: var(--glass); border: 1px solid var(--stroke); color: rgba(255, 255, 255, 0.88); font-weight: 600; letter-spacing: -0.01em; box-shadow: var(--hilite), 0 4px 14px rgba(0, 0, 0, 0.45); transition: transform 0.14s ease, background-color 0.14s ease, border-color 0.14s ease; transform-origin: 50% 100%; }
+.pin-in svg { flex: none; opacity: 0.85; }
+.pin-in::after { border-right-color: var(--stroke); border-bottom-color: var(--stroke); }
+.pin-dot { order: -1; width: 8px; height: 8px; background: #5d6672; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.07); }
+.pin:hover .pin-in { background: var(--glass-hi); border-color: var(--stroke-hi); transform: translate(-50%, -100%) scale(1.07); }
+.pin.on .pin-in { background: rgba(255, 255, 255, 0.95); border-color: #fff; color: #0d1017; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+.pin.on .pin-in::after { background: rgba(255, 255, 255, 0.95); border-color: #fff; }
+.pin.on .pin-rd { color: rgba(13, 16, 23, 0.62); }
+.pin.on .pin-in svg { opacity: 1; }
+.pin.on .pin-dot { background: var(--ok); box-shadow: 0 0 0 2px rgba(61, 220, 132, 0.25), 0 0 8px var(--ok); }
+.pin.on.amber .pin-dot { background: #ff9f2e; box-shadow: 0 0 0 2px rgba(255, 159, 46, 0.25), 0 0 8px #ff9f2e; }
+.pin.on.cyan .pin-dot { background: #1fbfe8; box-shadow: 0 0 0 2px rgba(31, 191, 232, 0.25), 0 0 8px #1fbfe8; }
+.pin:not(.on) .pin-in { color: rgba(255, 255, 255, 0.62); }

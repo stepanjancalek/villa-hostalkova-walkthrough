@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { loadBrandedGLB } from './furnishing.js';
+import { loadBrandedGLB, applyTextureQuality, overlayMat } from './furnishing.js';
 
 const FY = -2.7;
 const CEIL = 2.32; // local height of the ceiling soffit above the floor
@@ -48,6 +48,41 @@ const M = {
 function mergeSafe(arr) {
   if (arr.some((g) => !g.index)) arr = arr.map((g) => (g.index ? g.toNonIndexed() : g));
   return mergeGeometries(arr, false);
+}
+
+
+// -------------------------------------------------------------------------------------------------------------
+// Draw-call collapse: inside every group, direct-child static meshes that share a material are baked into ONE mesh
+// (geometry moved into the group's local space). Moving parts live in their own sub-groups, so animation is untouched.
+// -------------------------------------------------------------------------------------------------------------
+function mergeStaticChildren(root) {
+  const groups = [];
+  root.traverse((o) => { if (o.isGroup || o === root) groups.push(o); });
+  for (const grp of groups) {
+    const buckets = new Map();
+    for (const c of grp.children) {
+      if (!c.isMesh || c.isInstancedMesh || c.isSkinnedMesh || Array.isArray(c.material) || c.userData.dev || c.userData.keep) continue;
+      if (!buckets.has(c.material)) buckets.set(c.material, []);
+      buckets.get(c.material).push(c);
+    }
+    for (const [mat, meshes] of buckets) {
+      if (meshes.length < 2) continue;
+      const geos = meshes.map((m) => {
+        m.updateMatrix();
+        const g = m.geometry.clone();
+        for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+        if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        g.applyMatrix4(m.matrix);
+        return g;
+      });
+      const merged = mergeSafe(geos);
+      geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+      const mm = new THREE.Mesh(merged, mat); mm.castShadow = false; mm.receiveShadow = true;
+      meshes.forEach((m) => { grp.remove(m); });
+      grp.add(mm);
+    }
+  }
 }
 
 const emissive = (hex, i = 2.2) => new THREE.MeshStandardMaterial({ color: 0x000000, emissive: hex, emissiveIntensity: i });
@@ -99,7 +134,7 @@ class Part {
     else { this.cyl(0.012, 0.07, M.brass, x, y + 0.05, z, 8); this.box(0.1, 0.012, 0.02, mat, x, y + 0.09, z, 0.004); }
     return this;
   }
-  flush(shadow = true) {
+  flush(shadow = false) {   // equipment never casts shadows (shadow budget = hero architecture only)
     for (const [mat, arr] of this.buckets) {
       for (const g of arr) { for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k); }
       const geo = mergeSafe(arr);
@@ -398,6 +433,7 @@ export function buildTechRooms(parent) {
   }
 
   root.userData.refs = refs;
+  mergeStaticChildren(root);
   return { group: root, pickables, refs };
 }
 
@@ -416,19 +452,19 @@ function plankTex(base, tones, bands = 11) {
     for (let k = 0; k < 14; k++) { g.strokeStyle = Math.random() < 0.5 ? 'rgba(90,50,20,0.22)' : 'rgba(255,220,170,0.16)'; g.lineWidth = 0.6 + Math.random() * 1.4; const y = i * h + Math.random() * h; g.beginPath(); g.moveTo(0, y); g.bezierCurveTo(170, y + (Math.random() - 0.5) * 5, 340, y + (Math.random() - 0.5) * 5, 512, y); g.stroke(); }
     g.fillStyle = 'rgba(50,25,8,0.55)'; g.fillRect(0, i * h, 512, 1.6);                      // plank seam
   }
-  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return applyTextureQuality(t);
 }
 function meshTex() {   // steel-mesh stove cage: alpha-tested grid
   const cv = document.createElement('canvas'); cv.width = cv.height = 128;
   const g = cv.getContext('2d'); g.clearRect(0, 0, 128, 128); g.strokeStyle = '#111'; g.lineWidth = 7;
   for (let i = 0; i <= 128; i += 32) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 128); g.stroke(); g.beginPath(); g.moveTo(0, i); g.lineTo(128, i); g.stroke(); }
-  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(10, 5); return t;
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(10, 5); return applyTextureQuality(t);
 }
 function puffTex() {
   const cv = document.createElement('canvas'); cv.width = cv.height = 64;
   const g = cv.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
   gr.addColorStop(0, 'rgba(255,255,255,0.8)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(cv);
+  return applyTextureQuality(new THREE.CanvasTexture(cv));
 }
 
 export async function buildSpaSauna(parent, { registerWarm, pickables = [] } = {}) {
@@ -520,5 +556,6 @@ export async function buildSpaSauna(parent, { registerWarm, pickables = [] } = {
   jobs.push(loadBrandedGLB('./models/branded/spa_lounger.glb', spa, { x: 1.75, y: 0, z: -3.3, rotY: PI / 2, targetSize: 1.95, floorTag: '1pp' }));
   jobs.push(loadBrandedGLB('./models/branded/olive_plant.glb', spa, { x: 3.0, y: 0, z: -1.55, rotY: 0.8, targetSize: 1.2, floorTag: '1pp' }));
   await Promise.all(jobs);
+  mergeStaticChildren(root);
   return { group: root, pickables, refs };
 }

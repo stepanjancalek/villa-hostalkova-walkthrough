@@ -8,7 +8,19 @@ export function initBridge(devMap, onChange) {
   devMapRef = devMap;
   if (onChange) onStateChange = onChange;
   pollBridge();
-  setInterval(pollBridge, 10000);
+  setInterval(() => { if (!document.hidden) pollBridge(); }, 10000);
+}
+
+// The bridge only exists on the home LAN. Auto-probing it from GitHub Pages / a static preview would put a failed request
+// (NETFAIL) in the console on every poll, so the network is touched ONLY when:
+//   - the page itself is served from localhost / 127.0.0.1 on the bridge port 8765, or an explicit ?bridge=<url> is given, or
+//   - the user explicitly clicks the Bridge pill (probeBridgeOnDemand).
+const LOCAL_HOST = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+const EXPLICIT_BRIDGE = new URLSearchParams(window.location.search).get('bridge');
+let probeEnabled = !!EXPLICIT_BRIDGE || (LOCAL_HOST && window.location.port === '8765');
+export function probeBridgeOnDemand() {
+  probeEnabled = true;
+  return pollBridge();
 }
 
 export const BRIDGE_URL = (() => {
@@ -30,6 +42,7 @@ export const bridgeState = {
 };
 
 export async function sendBridgeCommand(path, body = {}, timeoutMs = 12000) {
+  if (!probeEnabled) return { ok: false, error: 'Bridge offline (demo mode)' };
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -317,6 +330,7 @@ export function renderBridgeUI() {
 }
 
 export async function pollBridge() {
+  if (!probeEnabled) return;
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 2500);
