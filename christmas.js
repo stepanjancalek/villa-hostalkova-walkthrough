@@ -63,7 +63,7 @@ function ensureStyles() {
   s.textContent = `
 .xmas-btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-family:inherit;font-weight:600;white-space:nowrap;
   border-radius:999px;border:1px solid rgba(232,72,72,.55);background:linear-gradient(135deg,rgba(190,32,42,.55),rgba(28,110,62,.55));
-  color:#fff6e6;box-shadow:0 4px 18px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.18);transition:transform .15s ease,filter .15s ease}
+  color:#fff6e6 !important;-webkit-text-fill-color:#fff6e6;font-size:12.5px;line-height:1.2;padding:7px 12px;box-shadow:0 4px 18px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.18);transition:transform .15s ease,filter .15s ease}
 .xmas-btn:hover{filter:brightness(1.15)}
 .xmas-btn:active{transform:scale(.97)}
 .xmas-btn.on{background:linear-gradient(135deg,rgba(200,40,40,.85),rgba(30,130,70,.85));animation:xmasPulse 1.2s ease-in-out infinite}
@@ -71,8 +71,8 @@ function ensureStyles() {
 .xmas-group{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center}
 #xmas-top{position:fixed;left:14px;top:58px;z-index:30}
 #xmas-top .xmas-btn{padding:8px 12px;font-size:12.5px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
-.xmas-group.live .xmas-btn{padding:6px 10px;font-size:11.5px}
-.xmas-group.card .xmas-btn{padding:5px 10px;font-size:11.5px}
+.xmas-group.live .xmas-btn{padding:6px 10px;font-size:12px}
+.xmas-group.card .xmas-btn{padding:6px 10px;font-size:12px}
 #xmas-lyrics{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:45;max-width:min(560px,92vw);
   padding:14px 22px 16px;border-radius:18px;text-align:center;color:#fff8ea;pointer-events:none;
   background:linear-gradient(160deg,rgba(120,18,26,.86),rgba(14,70,40,.86));border:1px solid rgba(255,214,130,.45);
@@ -102,6 +102,7 @@ function makeGroup(kind) {
     el.className = 'xmas-btn';
     el.dataset.xmas = b.id;
     el.title = b.title;
+    el.textContent = b.label;
     el.addEventListener('click', (e) => { e.stopPropagation(); toggle(b.id); });
     g.appendChild(el);
     buttons.add(el);
@@ -112,7 +113,9 @@ function makeGroup(kind) {
 
 function refreshButtons() {
   for (const el of buttons) {
-    if (!el.isConnected) { buttons.delete(el); continue; }
+    // NOTE: buttons are refreshed while their group is still detached, so only drop ones that were attached before
+    if (!el.isConnected) { if (el.dataset.xmasSeen) buttons.delete(el); continue; }
+    el.dataset.xmasSeen = '1';
     const b = BUTTONS.find((x) => x.id === el.dataset.xmas);
     const on = isActive(b.id);
     el.textContent = on ? b.stop : b.label;
@@ -130,7 +133,9 @@ function injectIntoCards() {
     dev.appendChild(row);
   }
   document.querySelectorAll('#live-cards .live-card').forEach((card) => {
-    if (!/Roborock/i.test(card.querySelector('.live-card-title')?.textContent || '') || card.querySelector('[data-xmas-group]')) return;
+    // the live card is titled with the device name (e.g. "Qrevo 2 Pro Series"), so detect it by its Roborock controls
+    const isRr = card.querySelector('[data-act^="rr-"]') || /Roborock|Qrevo/i.test(card.querySelector('.live-card-title')?.textContent || '');
+    if (!isRr || card.querySelector('[data-xmas-group]')) return;
     const row = document.createElement('div');
     row.className = 'live-btn-row';
     row.style.marginBottom = '6px';
