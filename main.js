@@ -354,6 +354,22 @@ const groups = {};
 let garageDoor = null;      // articulated CAME door (furnishing.js buildGarageDoor)
 let garageDoorOpenFrac = 0, garageDoorT = 0;
 let roborockObj = null;
+let xmasDance = false;
+let xmasT0 = 0;
+let xmasHome = { x: 5.1, z: -7.8, ry: 0 };
+window.addEventListener('villa-christmas-dance', (e) => {
+  const on = !!e.detail;
+  if (on && !xmasDance && roborockObj) {
+    xmasT0 = performance.now();
+    xmasHome = { x: roborockObj.position.x, z: roborockObj.position.z, ry: roborockObj.rotation.y };
+  }
+  if (!on && xmasDance && roborockObj) {
+    roborockObj.position.set(xmasHome.x, roborockObj.position.y, xmasHome.z);
+    roborockObj.rotation.y = xmasHome.ry;
+  }
+  xmasDance = on;
+  requestRender();
+});
 let roborockPhase = 0;
 let glowRefs = {};
 let furnRefs = null, techRefs = null, spaRefs = null, techGroup = null, spaGroup = null;
@@ -1386,7 +1402,20 @@ function tick(now) {
     techRefs.valveLever.rotation.y = valveFrac * Math.PI / 2;
     keepGoing = true;
   }
-  if (devMap.roborock.on && roborockObj) {
+  if (xmasDance && roborockObj) {
+    // 🎄 Christmas dance: wiggles, spins and tiny forward/back bobs in place (mirrored from the real Roborock)
+    const t = (now - xmasT0) / 1000;
+    const ph = (t % 4.8) / 4.8;
+    let rot, bob = 0;
+    if (ph < 0.25) rot = Math.sin(t * 12.5) * 0.55;                       // wiggle
+    else if (ph < 0.5) rot = (ph - 0.25) / 0.25 * Math.PI * 4;             // spin
+    else if (ph < 0.75) { rot = Math.sin(t * 12.5) * 0.35; bob = Math.sin(t * 6) * 0.07; } // tiny steps
+    else rot = -(ph - 0.75) / 0.25 * Math.PI * 4;                          // spin back
+    roborockObj.rotation.y = xmasHome.ry + rot;
+    roborockObj.position.x = xmasHome.x + Math.sin(roborockObj.rotation.y) * bob;
+    roborockObj.position.z = xmasHome.z + Math.cos(roborockObj.rotation.y) * bob;
+    keepGoing = true;
+  } else if (devMap.roborock.on && roborockObj) {
     roborockPhase += 0.014;
     roborockObj.position.x = 4.2 + Math.cos(roborockPhase) * 1.45;
     roborockObj.position.z = -8.4 + Math.sin(roborockPhase * 1.3) * 1.35;
