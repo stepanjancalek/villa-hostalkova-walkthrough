@@ -1,31 +1,38 @@
-// 🎄 Vánoční tanec & Rolničky — greeting + Czech carol "Rolničky, rolničky" (bell melody in Web Audio,
-// Czech voice via the browser's speech synthesis) + live Roborock dance through the local Smart Bridge.
+// 🎄 Vánoce — three separate buttons:
+//   🎄 Přání    — says "Veselé Vánoce a šťastný Nový rok!"
+//   🔔 Rolničky — Jingle Bells / Rolničky bell melody + Czech lyrics with live lyric card
+//   💃 Taneček  — live Roborock dance via the local Smart Bridge + 3D vacuum dance
+// Přání and Rolničky share the audio (starting one stops the other); Taneček runs independently,
+// so Rolničky + Taneček can play together. Clicking an active button stops it.
 // Voice and music play from the device/browser speaker: stock Roborock firmware cannot play custom audio.
 import { showToast } from './ui.js';
 import { BRIDGE_URL } from './bridge.js';
 
-const LABEL = '🎄 Vánoční tanec & Rolničky';
-const STOP_LABEL = '⏹ Zastavit Vánoce';
 const GREETING = 'Veselé Vánoce a šťastný Nový rok!';
+const BUTTONS = [
+  { id: 'prani', label: '🎄 Přání', stop: '⏹ Přání', title: 'Roborock popřeje: Veselé Vánoce a šťastný Nový rok!' },
+  { id: 'rolnicky', label: '🔔 Rolničky', stop: '⏹ Rolničky', title: 'Zazpívá koledu Rolničky, rolničky' },
+  { id: 'tanec', label: '💃 Taneček', stop: '⏹ Taneček', title: 'Roborock zatancuje' },
+];
 
 // Verified lyrics (Vladimír Dvořák): refrén, sloka 1, refrén.
 const REFRAIN = [
-  ['Rolničky, rolničky, kdopak vám dal hlas?', 'Rolničky, rolničky,'],
-  ['Kašpárek maličký, anebo děda Mráz?', 'kdopak vám dal hlas?'],
-  ['Rolničky, rolničky, co to zvoní v nich?', 'Rolničky, rolničky,'],
-  ['Maminčiny písničky, Vánoce a sníh.', 'co to zvoní v nich?'],
+  'Rolničky, rolničky, kdopak vám dal hlas?',
+  'Kašpárek maličký, anebo děda Mráz?',
+  'Rolničky, rolničky, co to zvoní v nich?',
+  'Maminčiny písničky, Vánoce a sníh.',
 ];
 const VERSE = [
-  ['Sláva, už je sníh, jedem na saních,', 'Sláva, už je sníh,'],
-  ['kluci křičí, zvonek zní, jenom táta ztich.', 'jedem na saních,'],
-  ['Kouká na syna, uši napíná,', 'Kouká na syna,'],
-  ['co to slyší v rolničkách? Na co vzpomíná?', 'uši napíná,'],
+  'Sláva, už je sníh, jedem na saních,',
+  'kluci křičí, zvonek zní, jenom táta ztich.',
+  'Kouká na syna, uši napíná,',
+  'co to slyší v rolničkách? Na co vzpomíná?',
 ];
 // Each lyric line spans one 8-beat phrase (4 s at 120 BPM).
 const SONG = [...REFRAIN, ...VERSE, ...REFRAIN];
 
-// Jingle Bells / Rolničky, in C (MIDI numbers), [note, beats]; 0 = rest.
-const E = 64, F = 65, G = 67, D = 62, C = 60, A = 69;
+// Jingle Bells / Rolničky, in C (MIDI numbers), [note, beats].
+const E = 64, F = 65, G = 67, D = 62, C = 60;
 const CHORUS = [[E,1],[E,1],[E,2],[E,1],[E,1],[E,2],[E,1],[G,1],[C,1.5],[D,0.5],[E,4],
   [F,1],[F,1],[F,1.5],[F,0.5],[F,1],[E,1],[E,1],[E,0.5],[E,0.5],[E,1],[D,1],[D,1],[E,1],[D,2],[G,2]];
 const VERSE_M = [[E,1],[E,1],[E,2],[E,1],[E,1],[E,2],[E,1],[G,1],[C,1.5],[D,0.5],[E,4],
@@ -33,13 +40,19 @@ const VERSE_M = [[E,1],[E,1],[E,2],[E,1],[E,1],[E,2],[E,1],[G,1],[C,1.5],[D,0.5]
 const MELODY = [...CHORUS, ...CHORUS, ...VERSE_M, ...VERSE_M, ...CHORUS, ...CHORUS];
 const BEAT = 0.5; // 120 BPM
 
-let running = false;
-let runId = 0;
+// audio state: which of 'prani' | 'rolnicky' currently owns the sound (or null)
+let audioOwner = null;
+let audioRun = 0;
 let audioCtx = null;
 let master = null;
 let activeNodes = [];
+
+// dance state (independent of audio)
+let dancing = false;
+let danceRun = 0;
 let danceStarted = false;
 let robotPoll = null;
+
 const buttons = new Set();
 
 // ---------------------------------------------------------------- UI
@@ -48,16 +61,18 @@ function ensureStyles() {
   const s = document.createElement('style');
   s.id = 'xmas-style';
   s.textContent = `
-.xmas-btn{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-family:inherit;font-weight:600;
+.xmas-btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-family:inherit;font-weight:600;white-space:nowrap;
   border-radius:999px;border:1px solid rgba(232,72,72,.55);background:linear-gradient(135deg,rgba(190,32,42,.55),rgba(28,110,62,.55));
   color:#fff6e6;box-shadow:0 4px 18px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.18);transition:transform .15s ease,filter .15s ease}
 .xmas-btn:hover{filter:brightness(1.15)}
 .xmas-btn:active{transform:scale(.97)}
 .xmas-btn.on{background:linear-gradient(135deg,rgba(200,40,40,.85),rgba(30,130,70,.85));animation:xmasPulse 1.2s ease-in-out infinite}
 @keyframes xmasPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,200,90,.45)}50%{box-shadow:0 0 0 8px rgba(255,200,90,0)}}
-#xmas-top{position:fixed;left:14px;top:58px;z-index:30;padding:8px 14px;font-size:12.5px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
-.xmas-btn.live-btn{padding:6px 10px;font-size:11.5px}
-.xmas-btn.cc-chip{padding:5px 10px;font-size:11.5px}
+.xmas-group{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center}
+#xmas-top{position:fixed;left:14px;top:58px;z-index:30}
+#xmas-top .xmas-btn{padding:8px 12px;font-size:12.5px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.xmas-group.live .xmas-btn{padding:6px 10px;font-size:11.5px}
+.xmas-group.card .xmas-btn{padding:5px 10px;font-size:11.5px}
 #xmas-lyrics{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:45;max-width:min(560px,92vw);
   padding:14px 22px 16px;border-radius:18px;text-align:center;color:#fff8ea;pointer-events:none;
   background:linear-gradient(160deg,rgba(120,18,26,.86),rgba(14,70,40,.86));border:1px solid rgba(255,214,130,.45);
@@ -70,47 +85,56 @@ function ensureStyles() {
 #xmas-snow{position:fixed;inset:0;pointer-events:none;z-index:29;overflow:hidden}
 #xmas-snow i{position:absolute;top:-12px;color:#fff;opacity:.85;animation:xmasFall linear forwards;font-style:normal}
 @keyframes xmasFall{to{transform:translateY(105vh) rotate(360deg);opacity:.1}}
-@media (max-width:640px){#xmas-top{top:54px;left:10px;font-size:12px;padding:7px 12px}#xmas-lyrics{bottom:170px}#xmas-lyrics .xl-line{font-size:17px}}
+@media (max-width:640px){#xmas-top{top:54px;left:10px}#xmas-top .xmas-btn{font-size:12px;padding:7px 10px}#xmas-lyrics{bottom:170px}#xmas-lyrics .xl-line{font-size:17px}}
 `;
   document.head.appendChild(s);
 }
 
-function makeButton(extraClass) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'xmas-btn ' + extraClass;
-  b.dataset.xmas = '1';
-  b.textContent = running ? STOP_LABEL : LABEL;
-  b.title = 'Roborock popřeje, zazpívá Rolničky a zatancuje';
-  if (running) b.classList.add('on');
-  b.addEventListener('click', (e) => { e.stopPropagation(); toggleChristmas(); });
-  buttons.add(b);
-  return b;
+function isActive(id) { return id === 'tanec' ? dancing : audioOwner === id; }
+
+function makeGroup(kind) {
+  const g = document.createElement('div');
+  g.className = 'xmas-group ' + kind;
+  g.dataset.xmasGroup = '1';
+  for (const b of BUTTONS) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'xmas-btn';
+    el.dataset.xmas = b.id;
+    el.title = b.title;
+    el.addEventListener('click', (e) => { e.stopPropagation(); toggle(b.id); });
+    g.appendChild(el);
+    buttons.add(el);
+  }
+  refreshButtons();
+  return g;
 }
 
 function refreshButtons() {
-  for (const b of buttons) {
-    if (!b.isConnected) { buttons.delete(b); continue; }
-    b.textContent = running ? STOP_LABEL : LABEL;
-    b.classList.toggle('on', running);
+  for (const el of buttons) {
+    if (!el.isConnected) { buttons.delete(el); continue; }
+    const b = BUTTONS.find((x) => x.id === el.dataset.xmas);
+    const on = isActive(b.id);
+    el.textContent = on ? b.stop : b.label;
+    el.classList.toggle('on', on);
   }
 }
 
-// Put the button into the Roborock cards (3D popover + live bridge card) whenever they are (re)rendered.
+// Put the 3 buttons into the Roborock cards (3D popover + live bridge card) whenever they are (re)rendered.
 function injectIntoCards() {
   const dev = document.getElementById('dev-card');
-  if (dev && !dev.classList.contains('hidden') && /Roborock/i.test(dev.querySelector('.cc-title')?.textContent || '') && !dev.querySelector('[data-xmas]')) {
+  if (dev && !dev.classList.contains('hidden') && /Roborock/i.test(dev.querySelector('.cc-title')?.textContent || '') && !dev.querySelector('[data-xmas-group]')) {
     const row = document.createElement('div');
     row.className = 'cc-chips';
-    row.appendChild(makeButton('cc-chip'));
+    row.appendChild(makeGroup('card'));
     dev.appendChild(row);
   }
   document.querySelectorAll('#live-cards .live-card').forEach((card) => {
-    if (!/Roborock/i.test(card.querySelector('.live-card-title')?.textContent || '') || card.querySelector('[data-xmas]')) return;
+    if (!/Roborock/i.test(card.querySelector('.live-card-title')?.textContent || '') || card.querySelector('[data-xmas-group]')) return;
     const row = document.createElement('div');
     row.className = 'live-btn-row';
     row.style.marginBottom = '6px';
-    row.appendChild(makeButton('live-btn'));
+    row.appendChild(makeGroup('live'));
     const anchor = card.querySelector('.live-btn-row');
     if (anchor) anchor.after(row); else card.appendChild(row);
   });
@@ -130,11 +154,14 @@ function showLyric(head, line, sub = '') {
   lyricEl.append(h, l, s);
   lyricEl.classList.remove('hidden');
 }
+let hideTimer = null;
 function hideLyric(delay = 0) {
-  setTimeout(() => { if (!running && lyricEl) lyricEl.classList.add('hidden'); }, delay);
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => { if (!audioOwner && lyricEl) lyricEl.classList.add('hidden'); }, delay);
 }
 
 function snowfall() {
+  if (document.getElementById('xmas-snow')) return;
   const box = document.createElement('div');
   box.id = 'xmas-snow';
   for (let i = 0; i < 36; i++) {
@@ -181,7 +208,6 @@ function chime(freq, t, dur, gain = 0.22) {
   });
 }
 
-// Soft sleigh-bell "shake" on each beat: short band-passed noise burst.
 let noiseBuf = null;
 function jingle(t, gain = 0.05) {
   const ctx = audioCtx;
@@ -204,11 +230,9 @@ function playMelody(startAt) {
     if (n) chime(midiHz(n), startAt + beat * BEAT, Math.max(0.45, beats * BEAT * 1.1));
     beat += beats;
   }
-  const totalBeats = beat;
-  for (let b = 0; b < totalBeats; b++) jingle(startAt + b * BEAT, b % 2 ? 0.035 : 0.055);
-  // closing chord
-  [C, E, G, C + 12].forEach((n) => chime(midiHz(n), startAt + totalBeats * BEAT, 2.2, 0.16));
-  return totalBeats * BEAT;
+  for (let b = 0; b < beat; b++) jingle(startAt + b * BEAT, b % 2 ? 0.035 : 0.055);
+  [C, E, G, C + 12].forEach((n) => chime(midiHz(n), startAt + beat * BEAT, 2.2, 0.16));
+  return beat * BEAT;
 }
 
 function stopAudio() {
@@ -243,7 +267,65 @@ function speak(text, { rate = 0.95, pitch = 1.05 } = {}) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ---------------------------------------------------------------- Bridge (live Roborock)
+// Stops whatever audio is playing (greeting or carol). Does NOT touch the dance.
+function stopAudioOwner() {
+  audioRun++;
+  audioOwner = null;
+  stopAudio();
+  refreshButtons();
+}
+
+// ---------------------------------------------------------------- 1. Přání
+async function runGreeting() {
+  stopAudioOwner();
+  const id = ++audioRun;
+  audioOwner = 'prani';
+  refreshButtons();
+  pickCzechVoice();
+  snowfall();
+  showLyric('🎄 Roborock přeje', GREETING);
+  await speak(GREETING, { rate: 0.92, pitch: 1.05 });
+  if (id !== audioRun) return;
+  audioOwner = null;
+  refreshButtons();
+  hideLyric(2500);
+}
+
+// ---------------------------------------------------------------- 2. Rolničky
+async function runCarol() {
+  stopAudioOwner();
+  const id = ++audioRun;
+  audioOwner = 'rolnicky';
+  refreshButtons();
+  pickCzechVoice();
+  setupAudio();
+  snowfall();
+
+  if (audioCtx && master) {
+    const t0 = audioCtx.currentTime + 0.1;
+    playMelody(t0);
+    showLyric('🔔 Rolničky, rolničky', '♪ ♫ ♪', 'hudba');
+    // lyrics start after a 16-beat bell intro; each line = one 8-beat phrase
+    for (let i = 0; i < SONG.length; i++) {
+      const at = 16 * BEAT + i * 8 * BEAT;
+      const delay = (t0 + at - audioCtx.currentTime) * 1000;
+      if (delay > 0) await wait(delay);
+      if (id !== audioRun) return;
+      showLyric('🔔 Rolničky, rolničky', SONG[i]);
+      await speak(SONG[i], { rate: 1.08, pitch: 1.12 });
+    }
+    const endDelay = (t0 + (16 + SONG.length * 8 + 4) * BEAT - audioCtx.currentTime) * 1000;
+    if (endDelay > 0) await wait(endDelay);
+  } else {
+    for (const line of SONG) { if (id !== audioRun) return; showLyric('🔔 Rolničky, rolničky', line); await speak(line); }
+  }
+  if (id !== audioRun) return;
+  audioOwner = null;
+  refreshButtons();
+  hideLyric(3000);
+}
+
+// ---------------------------------------------------------------- 3. Taneček
 async function bridgePost(path, body = {}, timeoutMs = 8000) {
   try {
     const ctrl = new AbortController();
@@ -260,98 +342,66 @@ function setSceneDance(on) {
   window.dispatchEvent(new CustomEvent('villa-christmas-dance', { detail: !!on }));
 }
 
-async function startRobotDance(id) {
+async function startDance() {
+  const id = ++danceRun;
+  dancing = true;
+  refreshButtons();
+  setSceneDance(true);
+  snowfall();
+  showToast('💃 Roborock tančí ve 3D…');
   const res = await bridgePost('/api/roborock/christmas-dance', { maxMs: 120000 });
-  if (id !== runId) { if (res?.ok) bridgePost('/api/roborock/stop-dance'); return; }
+  if (id !== danceRun) { if (res?.ok) bridgePost('/api/roborock/stop-dance', {}, 16000); return; }
   if (res?.ok) {
     danceStarted = true;
-    showToast('🤖 Roborock tančí!');
+    showToast('💃 Roborock tančí!');
     robotPoll = setInterval(async () => {
       try {
         const s = await (await fetch(BRIDGE_URL + '/api/roborock/christmas-dance')).json();
-        if (s?.error && running) showToast('Roborock: ' + s.error);
-        if (!s?.running) { clearInterval(robotPoll); robotPoll = null; }
+        if (s?.error && dancing) showToast('Roborock: ' + s.error);
+        if (!s?.running && dancing && danceStarted) {
+          // bridge finished on its own (max duration) -> end the 3D dance too
+          danceStarted = false;
+          await stopDance(false);
+        }
       } catch {}
     }, 4000);
   } else if (res?.offline || /unreachable|Failed to fetch|abort/i.test(res?.error || '')) {
     const https = location.protocol === 'https:';
-    showToast(https ? 'Hudba a tanec ve 3D běží · živý Roborock: otevři http://localhost:8765/ na MacBooku' : 'Smart Bridge neběží — hudba a tanec ve 3D pokračují');
+    showToast(https ? 'Tanec ve 3D běží · živý Roborock: otevři http://localhost:8765/ na MacBooku' : 'Smart Bridge neběží — tančí jen Roborock ve 3D');
   } else {
-    showToast('Roborock: ' + (res?.error || 'tanec se nespustil') + ' · hudba pokračuje');
+    showToast('Roborock: ' + (res?.error || 'tanec se nespustil') + ' · tančí jen 3D model');
   }
 }
 
-async function stopRobotDance() {
-  if (robotPoll) { clearInterval(robotPoll); robotPoll = null; }
-  if (danceStarted) { danceStarted = false; await bridgePost('/api/roborock/stop-dance', {}, 16000); }
-}
-
-// ---------------------------------------------------------------- Sequence
-async function runShow() {
-  const id = ++runId;
-  running = true;
+async function stopDance(tellBridge = true) {
+  danceRun++;
+  dancing = false;
   refreshButtons();
-  pickCzechVoice();
-  setupAudio();
-  setSceneDance(true);
-  snowfall();
-  startRobotDance(id);
-
-  // 1. Greeting
-  showLyric('🎄 Roborock přeje', GREETING);
-  await speak(GREETING, { rate: 0.92, pitch: 1.05 });
-  if (id !== runId) return;
-  await wait(350);
-
-  // 2. Bell intro (first 4 bars = 16 beats) then the carol with live lyrics
-  if (audioCtx && master) {
-    const t0 = audioCtx.currentTime + 0.1;
-    playMelody(t0);
-    showLyric('🔔 Rolničky, rolničky', '♪ ♫ ♪', 'hudba');
-    // lyrics: each line = one 8-beat phrase; singing starts after the 16-beat intro
-    for (let i = 0; i < SONG.length; i++) {
-      const at = 16 * BEAT + i * 8 * BEAT;
-      const delay = (t0 + at - audioCtx.currentTime) * 1000;
-      if (delay > 0) await wait(delay);
-      if (id !== runId) return;
-      showLyric('🔔 Rolničky, rolničky', SONG[i][0]);
-      await speak(SONG[i][0], { rate: 1.08, pitch: 1.12 });
-    }
-    const endDelay = (t0 + (16 + SONG.length * 8 + 4) * BEAT - audioCtx.currentTime) * 1000;
-    if (endDelay > 0) await wait(endDelay);
-  } else {
-    for (const line of SONG) { if (id !== runId) return; showLyric('🔔 Rolničky, rolničky', line[0]); await speak(line[0]); }
-  }
-  if (id !== runId) return;
-  showLyric('🎄', GREETING);
-  await speak(GREETING, { rate: 0.95 });
-  if (id !== runId) return;
-  await finish(false);
-}
-
-async function finish(byUser) {
-  runId++;
-  running = false;
-  stopAudio();
   setSceneDance(false);
-  refreshButtons();
-  await stopRobotDance();
-  if (byUser) showLyric('⏹', 'Vánoční vystoupení zastaveno');
-  hideLyric(byUser ? 1800 : 3500);
+  if (robotPoll) { clearInterval(robotPoll); robotPoll = null; }
+  if (danceStarted) {
+    danceStarted = false;
+    if (tellBridge) await bridgePost('/api/roborock/stop-dance', {}, 16000);
+  }
 }
 
-export function toggleChristmas() {
-  if (running) finish(true); else runShow();
+function toggle(id) {
+  if (id === 'tanec') { if (dancing) stopDance(true); else startDance(); return; }
+  if (audioOwner === id) { stopAudioOwner(); hideLyric(300); return; }
+  if (id === 'prani') runGreeting(); else runCarol();
 }
 
 function init() {
   ensureStyles();
-  const top = makeButton('');
+  const top = makeGroup('top');
   top.id = 'xmas-top';
   document.body.appendChild(top);
   const mo = new MutationObserver(() => injectIntoCards());
   mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   injectIntoCards();
-  window.addEventListener('pagehide', () => { if (running) { stopAudio(); if (danceStarted) navigator.sendBeacon?.(BRIDGE_URL + '/api/roborock/stop-dance'); } });
+  window.addEventListener('pagehide', () => {
+    stopAudio();
+    if (danceStarted) navigator.sendBeacon?.(BRIDGE_URL + '/api/roborock/stop-dance');
+  });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
